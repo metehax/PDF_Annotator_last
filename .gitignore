@@ -2,6 +2,8 @@
 __pycache__/
 *.pyc
 resources/tessdata/*.traineddata
+resources/ses/*.onnx
+resources/ses/*.part
 .buildvenv/
 build/
 dist/

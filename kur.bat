@@ -29,6 +29,9 @@ echo [3/4] OCR dil dosyalari (Turkce + Ingilizce) kontrol ediliyor...
 if not exist "resources\tessdata" mkdir "resources\tessdata"
 call :indir tur
 call :indir eng
+echo    Turkce okuma sesi kontrol ediliyor (yaklasik 35 MB, bir kez)...
+".venv\Scripts\python.exe" tools\ses_indir.py
+if errorlevel 1 echo    UYARI: Turkce ses indirilemedi. Program calisir; Dinle yalniz Windows seslerini kullanir.
 
 echo [4/4] Masaustu kisayolu olusturuluyor...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Tuval.lnk')); $s.TargetPath=(Resolve-Path '.venv\Scripts\pythonw.exe').Path; $s.Arguments='src\main_window.py'; $s.IconLocation=(Resolve-Path 'src\ui\tuval.ico').Path; $s.WorkingDirectory=(Get-Location).Path; $s.Save() } catch { exit 1 }"

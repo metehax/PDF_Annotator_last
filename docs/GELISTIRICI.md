@@ -16,7 +16,8 @@ Yayın adımları: `docs/YAYIN.md`.
 
 **Windows (önerilen):** `kur.bat` dosyasına çift tıklayın (bir kez). Sanal ortam
 kurar, gereksinimleri yükler, OCR için `tur` + `eng` dil dosyalarını
-`resources/tessdata/` klasörüne indirir ve masaüstüne "PDF Annotator" kısayolu koyar.
+`resources/tessdata/` klasörüne, Türkçe okuma sesini `resources/ses/` klasörüne
+(yaklaşık 35 MB, `tools\ses_indir.py`) indirir ve masaüstüne "PDF Annotator" kısayolu koyar.
 Sonra uygulamayı `calistir.bat` ya da masaüstü kısayoluyla açın
 (hata görmek için `calistir_konsol.bat`).
 
@@ -482,7 +483,7 @@ Beklenmeyen hatalar uygulamayı kapatmaz; `Belgeler\PDF Annotator\Gunlukler\pdfa
 - `pyi_hooks/hook-workflow.py` boş kancadır: `pyinstaller-hooks-contrib` aynı adlı bir PyPI paketi için kanca taşıdığından `workflow.py` ile çakışırdı. `pymupdf.layout`/`onnxruntime` pakete alınmaz (gerekmez, model dosyası eksik kalıp açılışı çökertir).
 
 ## Kurucu (K2)
-`build.bat` sonunda Inno Setup 6 (`winget install JRSoftware.InnoSetup`) ile `kurulum.iss` derlenir → `dist\PDF-Annotator-Setup-<sürüm>.exe`, SHA-256 yazdırılır. Sürüm ve GUID `appinfo.py`'den gelir.
+`build.bat` sonunda Inno Setup 6 (`winget install JRSoftware.InnoSetup`) ile `kurulum.iss` derlenir → `dist\Tuval-Setup-<sürüm>.exe`, SHA-256 yazdırılır. Sürüm ve GUID `appinfo.py`'den gelir.
 - Kullanıcı başına (yönetici izni yok) ya da tüm kullanıcılar için kurulur; Başlat menüsü, isteğe bağlı masaüstü kısayolu ve "Birlikte aç" kaydı; Program Ekle/Kaldır'da görünür. Kaldırırken ayarlar/çalışma klasörünün silinmesi sorulur (varsayılan Hayır; sessiz kaldırmada dokunulmaz).
 - **SmartScreen:** kurucu kod imzalı değilse Windows "bilinmeyen yayıncı" uyarısı verir → *Daha fazla bilgi → Yine de çalıştır*.
 - Otomatik doğrulama: `powershell -ExecutionPolicy Bypass -File tools\kurulum_dene.ps1` (sessiz kur, `--selftest`, kaldır, izleri denetle).

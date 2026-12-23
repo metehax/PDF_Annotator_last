@@ -341,6 +341,7 @@ class TimerPanel(Popover):
     focusStart = Signal()
     countdownStart = Signal()
     timerStop = Signal()
+    deleteRequested = Signal()             # okuma verilerini sil
 
     IDLE = ((2, "2 dk"), (4, "4 dk"), (8, "8 dk"), (15, "15 dk"), (0, "Hiç"))
 
@@ -434,6 +435,11 @@ class TimerPanel(Popover):
         self.cb_idle.currentIndexChanged.connect(self._emit)
         i.addWidget(self.cb_idle)
         self.v.addLayout(i)
+        self.btn_delete = QPushButton(icon("trash", "danger"), "Okuma verilerini sil…")
+        self.btn_delete.setObjectName("danger")
+        self.btn_delete.setToolTip("Okuma süresi, okunan sayfalar ve kaldığınız yer kaydı")
+        self.btn_delete.clicked.connect(lambda _=False: self.deleteRequested.emit())
+        self.v.addWidget(self.btn_delete, 0, Qt.AlignmentFlag.AlignLeft)
         self._loading = False
 
     def _emit(self, *_a) -> None:
@@ -459,9 +465,8 @@ class TimerPanel(Popover):
 
     def show_stats(self, store: reading.ReadingStore, path: str, page: int, pages: int) -> None:
         sec, today_pages = store.today()
-        d = store.doc(path)
         pace, left = store.pace(path), store.remaining(path, page, pages)
-        lines = [f"Bu belge: <b>{store.pages_read(path)} / {pages}</b> sayfa, {reading.fmt_duration(d['sec'])}"]
+        lines = [f"Bu belge: <b>{store.pages_read(path)} / {pages}</b> sayfa, {reading.fmt_duration(store.seconds(path))}"]
         if pace is not None:
             lines.append(f"Hızınız: sayfa başına {reading.fmt_duration(pace)}  ·  kalan yaklaşık <b>{reading.fmt_duration(left)}</b>")
         else:

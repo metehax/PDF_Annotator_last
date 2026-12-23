@@ -1,0 +1,11 @@
+Yerleşik Türkçe ses (Dinle)
+===========================
+Model  : EMA Lightning, Canberk Aslan, Apache-2.0
+         https://huggingface.co/canberkkkkkk/ema-lightning
+Çeviri : ema-lightning-onnx, ozcancelik, Apache-2.0 (değiştirilmeden kullanılır)
+         https://huggingface.co/ozcancelik/ema-lightning-onnx
+Ses yapaydır ve gerçek bir kişiye ait değildir.
+
+text.onnx, sound.onnx ve decoder.onnx depoda tutulmaz; kur.bat ya da
+"python tools\ses_indir.py" bir kez indirir. Dosyalar yoksa program açılır,
+Dinle yalnız Windows'ta kurulu sesleri kullanır.

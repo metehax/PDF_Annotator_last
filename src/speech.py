@@ -1,18 +1,24 @@
 """
 speech.py
 =========
-Sesli okuma çekirdeği: sayfa kelimelerinden cümle çıkarma (arayüzsüz) + Windows'un kendi seslerini kullanan `Speaker`.
+Sesli okuma çekirdeği: sayfa kelimelerinden cümle çıkarma (arayüzsüz) + `Speaker`.
 
-İnternet gerekmez: sesler bilgisayarda kuruludur. Türkçe ses yoksa `Speaker.turkish_available()` False döner;
-kullanıcıya nasıl ekleneceği `NO_TURKISH` ile söylenir (ses paketini Windows bir kez indirir).
+İnternet gerekmez. `Speaker` iki tür sesi tek arayüzde sunar: programla gelen Türkçe ses (`trvoice`, çalan `_Builtin`)
+ve bilgisayarda kurulu Windows sesleri. Ses dosyaları eksikse ve Windows'ta da Türkçe yoksa `turkish_available()`
+False döner; kullanıcıya nasıl ekleneceği `NO_TURKISH` ile söylenir.
 """
 
 from __future__ import annotations
 
+import queue
 import re
-from typing import List, NamedTuple, Optional, Sequence, Tuple
+import threading
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QObject, QRectF, Signal
+import numpy as np
+from PySide6.QtCore import QObject, QRectF, QTimer, Signal
+
+import trvoice
 
 MAX_CHARS = 320                    # bundan uzun cümle virgülden bölünür (vurgu okunan yeri göstersin)
 NO_TURKISH = ("Bu bilgisayarda Türkçe ses kurulu değil. Eklemek için: Windows Ayarlar › Zaman ve dil › Dil › "
@@ -76,13 +82,203 @@ def looks_turkish(text: str) -> bool:
     return sum(t.count(c) for c in "ğışöüç") >= max(2, len(t) // 120) or len(re.findall(r"\b(ve|bir|bu|ile|için)\b", t)) >= 3
 
 
+def language_of(text: str) -> str:
+    """"tr" | "en" | "" (belirsiz). Kendiliğinden ses seçimi için: Türkçe ses İngilizceyi Türkçe kurallarla okur."""
+    t = text.lower()
+    en = len(re.findall(r"\b(the|of|and|to|in|is|that|for|with|this|are|was)\b", t))
+    tr = len(re.findall(r"\b(ve|bir|bu|ile|için|olarak|olan|da|de|göre)\b", t)) + sum(t.count(c) for c in "ğışçöü") // 2
+    return "" if en == tr else "en" if en > tr else "tr"
+
+
+def fit_audio(audio: np.ndarray, rate: int, channels: int, as_float: bool) -> bytes:
+    """48 kHz tek kanal float → ses kartının istediği hız, kanal ve örnek türü."""
+    if rate != trvoice.RATE and len(audio):
+        n = max(1, round(len(audio) * rate / trvoice.RATE))
+        audio = np.interp(np.arange(n) * trvoice.RATE / rate, np.arange(len(audio)), audio)
+    audio = np.repeat(np.clip(audio, -1, 1), channels)
+    return (audio.astype("<f4") if as_float else (audio * 32767).astype("<i2")).tobytes()
+
+
+class _Builtin(QObject):
+    """Yerleşik Türkçe sesi arka planda üretir, üretildikçe çalar. Sıradaki cümle `prepare` ile önden hazırlanır."""
+    finished = Signal()
+    failed = Signal(str)
+    _made = Signal(object, object)         # (anahtar, ses parçası | None: bitti | str: hata) — iş parçacığından gelir
+    GAP = 0.22                             # cümleler arası sessizlik (sn)
+
+    def __init__(self, parent=None, make_voice=None):
+        super().__init__(parent)
+        self._make_voice = make_voice or trvoice.TurkishVoice
+        self._jobs: "queue.Queue" = queue.Queue()
+        self._thread: Optional[threading.Thread] = None
+        self._wanted: set = set()          # vazgeçilen işler buradan çıkar; üretici her adımda bakar
+        self._parts: Dict[tuple, list] = {}            # anahtar → [parçalar, bitti mi]
+        self._now: Optional[tuple] = None
+        self._sent = 0                     # çalınan cümlenin kaçıncı parçasına gelindi
+        self._buf = b""
+        self._ended = False
+        self.speed = 1.0
+        self._sink = self._io = None
+        self._fmt = (trvoice.RATE, 1, False)           # ses kartının (hız, kanal, ondalıklı mı) biçimi
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._feed)
+        self._made.connect(self._on_made)
+
+    # -- üretici iş parçacığı
+    def _run(self):
+        voice = None
+        while True:
+            key = self._jobs.get()
+            if key is None:
+                return
+            if key not in self._wanted:
+                continue
+            try:
+                voice = voice or self._make_voice()
+                for part in voice.stream(key[0], key[1], lambda: key not in self._wanted):
+                    self._made.emit(key, part)
+                self._made.emit(key, None)
+            except Exception as ex:
+                self._made.emit(key, str(ex) or type(ex).__name__)
+
+    def _order(self, text: str) -> tuple:
+        key = (text, self.speed)
+        if key not in self._parts:
+            self._parts[key] = [[], False]
+            self._wanted.add(key)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="turkce-ses", daemon=True)
+                self._thread.start()
+            self._jobs.put(key)
+        return key
+
+    def _keep_only(self, *keys):
+        for k in [k for k in self._parts if k not in keys]:
+            del self._parts[k]
+            self._wanted.discard(k)
+
+    def _on_made(self, key, part):
+        entry = self._parts.get(key)
+        if entry is None:
+            return                         # bu arada vazgeçildi
+        if isinstance(part, str):
+            del self._parts[key]
+            self._wanted.discard(key)
+            if key == self._now:           # önden hazırlanan cümlenin hatası, sırası gelince yeniden denenip söylenir
+                self.stop()
+                self.failed.emit(part)
+            return
+        if part is None:
+            entry[1] = True
+        else:
+            entry[0].append(part)
+        if key == self._now:
+            self._feed()
+
+    # -- çalma
+    def _open(self) -> bool:
+        from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+        dev = QMediaDevices.defaultAudioOutput()
+        if dev.isNull():
+            return False
+        fmt = QAudioFormat()
+        fmt.setSampleRate(trvoice.RATE)
+        fmt.setChannelCount(1)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        if not dev.isFormatSupported(fmt):
+            fmt = dev.preferredFormat()
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Float)
+        self._fmt = (fmt.sampleRate(), fmt.channelCount(), fmt.sampleFormat() == QAudioFormat.SampleFormat.Float)
+        self._sink = QAudioSink(dev, fmt, self)
+        self._sink.setBufferSize(fmt.bytesForDuration(400_000))
+        self._io = self._sink.start()
+        return self._io is not None
+
+    def _close_sink(self):
+        if self._sink is not None:
+            self._sink.reset()                 # kalan sesi çalmadan sus
+            self._sink.deleteLater()
+        self._sink = self._io = None
+
+    def _feed(self):
+        """Üretilen sesi ses kartının boş yeri kadar iter; hepsi çalınınca `finished`."""
+        if self._now is None:
+            return
+        parts, done = self._parts[self._now]
+        if done and not parts:                                   # okunacak harf yoktu (yalnız işaret, başka alfabe)
+            self._done()
+            return
+        if not parts:
+            return
+        if self._sink is None and not self._open():
+            self.stop()
+            self.failed.emit("Ses çıkışı bulunamadı. Hoparlör ya da kulaklık bağlı mı?")
+            return
+        while self._sent < len(parts):
+            self._buf += self._fit(parts[self._sent])
+            self._sent += 1
+        if done and not self._ended:
+            self._ended = True
+            self._buf += self._fit(np.zeros(int(self.GAP * trvoice.RATE), np.float32))
+        if self._sink.error().name not in ("NoError", "UnderrunError"):
+            self.stop()
+            self.failed.emit("Ses çıkışı kesildi.")
+            return
+        n = min(self._sink.bytesFree(), len(self._buf))
+        if n > 0:
+            n = self._io.write(self._buf[:n])
+            self._buf = self._buf[max(0, n):]
+        if self._ended and not self._buf and self._sink.bytesFree() >= self._sink.bufferSize() // 2:
+            self._done()                                         # kalan yalnız sondaki sessizlik: sıradaki yetişsin
+
+    def _done(self):
+        self._now = None
+        self._timer.stop()
+        self.finished.emit()
+
+    def _fit(self, audio) -> bytes:
+        return fit_audio(audio, *self._fmt)
+
+    # -- dışarıya
+    def say(self, text: str) -> None:
+        key = self._order(text)
+        self._keep_only(key)
+        self._now, self._sent, self._buf, self._ended = key, 0, b"", False
+        self._timer.start()                    # ilk itiş zamanlayıcıdan: ardışık boş cümleler iç içe çağrılmasın
+
+    def prepare(self, text: str) -> None:
+        self._order(text)
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self._now, self._buf = None, b""
+        self._keep_only()
+        self._close_sink()
+
+    def close(self) -> None:
+        self.stop()
+        if self._thread is not None:
+            self._jobs.put(None)
+            self._thread.join(3)
+            self._thread = None
+
+
 class Speaker(QObject):
-    """Metin okuma motorunun ince sarmalayıcısı; testte `engine` sahtelenir."""
+    """Yerleşik Türkçe ses + Windows'un metin okuma motoru; testte `engine` ve `builtin` sahtelenir."""
     finished = Signal()                    # verilen cümle bitti
     failed = Signal(str)
+    BUILTIN = "tr_TR|@tuval"
 
-    def __init__(self, parent=None, engine=None):
+    def __init__(self, parent=None, engine=None, builtin=None):
         super().__init__(parent)
+        self._own = builtin
+        if builtin is None and engine is None and trvoice.available():
+            self._own = _Builtin(self)
+        self._use_own = False
+        if self._own is not None:
+            self._own.finished.connect(self._own_done)
+            self._own.failed.connect(self._own_failed)
         self._tts = engine
         self._busy = False
         self._error = ""
@@ -98,12 +294,13 @@ class Speaker(QObject):
 
     @property
     def available(self) -> bool:
-        return self._tts is not None and bool(self.voices())
+        return bool(self.voices())
 
     def voices(self) -> List[Tuple[str, str]]:
-        """[(anahtar, görünen ad)]: Türkçe sesler başta, sonra öbür diller."""
+        """[(anahtar, görünen ad)]: yerleşik Türkçe ses, Windows'un Türkçe sesleri, sonra öbür diller."""
+        own = [(self.BUILTIN, "Türkçe · yerleşik (yapay ses)")] if self._own is not None else []
         if self._tts is None:
-            return []
+            return own
         if self._voices is not None:               # bir kez: dili gezmek motorda seçili sesi değiştirir
             return self._voices
         out = []
@@ -115,13 +312,25 @@ class Speaker(QObject):
                 out.append((loc.name().startswith("tr"), key, f"{v.name()} · {loc.nativeLanguageName() or loc.name()}"))
         self._tts.setLocale(cur)
         out.sort(key=lambda t: (not t[0], t[2]))
-        self._voices = [(k, label) for _tr, k, label in out]
+        self._voices = own + [(k, label) for _tr, k, label in out]
         return self._voices
 
     def turkish_available(self) -> bool:
         return any(k.startswith("tr") for k, _l in self.voices())
 
+    def voice_for(self, text: str) -> str:
+        """Metnin diline uygun ilk ses; o dilde ses yoksa ya da dil belirsizse listenin ilki (Türkçe)."""
+        keys = [k for k, _l in self.voices()]
+        lang = language_of(text)
+        return next((k for k in keys if lang and k.startswith(lang)), keys[0] if keys else "")
+
     def set_voice(self, key: str) -> bool:
+        own = self._own is not None and key == self.BUILTIN
+        if own != self._use_own:
+            self.stop()
+            self._use_own = own
+        if own:
+            return True
         if self._tts is None or "|" not in key:
             return False
         name, voice = key.split("|", 1)
@@ -135,11 +344,22 @@ class Speaker(QObject):
         return False
 
     def set_rate(self, step: int) -> None:
-        """-5 … 8 → -0,5 … 0,8 (0: olağan hız)."""
+        """-5 … 8 → Windows sesinde -0,5 … 0,8; yerleşik seste 0,6 … 2,1 kat (0: olağan hız)."""
+        if self._own is not None:
+            self._own.speed = round(1.1 ** step, 3)
         if self._tts is not None:
             self._tts.setRate(max(-1.0, min(1.0, step / 10)))
 
+    def prepare(self, text: str) -> None:
+        """Sıradaki cümle: yerleşik ses onu önden üretir, arada bekleme olmaz."""
+        if self._use_own:
+            self._own.prepare(text)
+
     def say(self, text: str) -> None:
+        if self._use_own:
+            self._busy = True
+            self._own.say(text)
+            return
         if self._tts is None:
             self.failed.emit(self._error or "Bu bilgisayarda metin okuma motoru bulunamadı.")
             return
@@ -148,8 +368,26 @@ class Speaker(QObject):
 
     def stop(self) -> None:
         self._busy = False
+        if self._own is not None:
+            self._own.stop()
         if self._tts is not None:
             self._tts.stop()
+
+    def close(self) -> None:
+        """Pencere kapanırken: çalmayı keser, üretici iş parçacığını bitirir."""
+        self.stop()
+        if self._own is not None:
+            self._own.close()
+
+    def _own_done(self) -> None:
+        if self._busy and self._use_own:
+            self._busy = False
+            self.finished.emit()
+
+    def _own_failed(self, msg: str) -> None:
+        if self._busy and self._use_own:
+            self._busy = False
+            self.failed.emit(msg)
 
     def _on_state(self, state) -> None:
         name = getattr(state, "name", str(state))

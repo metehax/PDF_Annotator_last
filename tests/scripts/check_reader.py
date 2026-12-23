@@ -83,6 +83,18 @@ check("aralıksız gün ve hafta", st.streak(0, "2026-01-05") == 2 and st.streak
       and st.streak(0, "2026-01-06") == 2 and len(st.week("2026-01-05")) == 7 and st.week("2026-01-05")[-1][1] == 600)
 st.save()
 check("kayıt dosyadan geri gelir", reading.ReadingStore(st.path).position("a.pdf", 9) == (4, 0.5))
+st.set_position("b.pdf", 2, 0.5, 9); st.add_time("b.pdf", 60, "2026-01-05")
+check("bir belgenin kaydı silinir, öbürü ve günler kalır", st.forget_doc("a.pdf") and reading.ReadingStore(st.path).position("a.pdf", 9) is None
+      and st.position("b.pdf", 9) == (2, 0.5) and st.today("2026-01-05")[0] == 660)
+check("istatistik okumak kayıt açmaz", (st.pages_read("yok.pdf"), st.pace("yok.pdf"), st.seconds("yok.pdf")) == (0, None, 0.0)
+      and st.key("yok.pdf") not in st.docs)
+open(st.path + ".part", "w").write("yarım")
+check("hepsi silinince diskte de iz kalmaz", st.clear() and not os.path.exists(st.path) and not os.path.exists(st.path + ".part")
+      and not st.docs and not st.days and st.save() and not os.path.exists(st.path))
+real_rm, os.remove = os.remove, lambda p: (_ for _ in ()).throw(PermissionError(p)) if p == st.path else real_rm(p)
+open(st.path, "w", encoding="utf-8").write('{"docs": {"x": {"page": 3}}, "days": {}}')
+check("dosya silinemezse içi boşaltılır", st.clear() and "\"x\"" not in open(st.path, encoding="utf-8").read())
+os.remove = real_rm
 open(st.path, "w").write("{bozuk")
 check("bozuk kayıt okumayı engellemez", reading.ReadingStore(st.path).docs == {})
 c = reading.ReadingClock(idle_sec=10)
@@ -239,6 +251,32 @@ w.clock.start(time.monotonic() - 1); w._reader_tick()
 check("odak bitince mola", w.focus_timer.phase == "rest" and any("mola" in x for x in said), said)
 w._start_timer("")
 
+# -- okuma verilerini silme
+w.settings.setValue("reader/goal", 2)
+store = w.reading_store
+w._remember_position(s, save=True)
+other = os.path.join(tmp, "baska.pdf"); store.set_position(other, 3, 0.5, 9); store.add_time(other, 50); store.save()
+asked = []
+w.ask_delete_reading = lambda title: asked.append(title) or ""
+w._reader_popover("timer"); w._reader_panels["timer"].btn_delete.click()
+check("vazgeçince silinmez", asked == [s.title] and store.key(s.path) in store.docs and store.key(other) in store.docs, asked)
+w.ask_delete_reading = lambda title: "doc"
+check("yalnız bu belge silinir", w.delete_reading_data() and store.key(s.path) not in store.docs and store.key(other) in store.docs)
+w._remember_position(s, save=True)
+check("yerinden oynamadıkça yeniden kaydedilmez", store.key(s.path) not in store.docs)
+w.ask_delete_reading = lambda title: "all"
+check("tümü silinir", w.delete_reading_data() and not store.docs and not store.days and not os.path.exists(store.path)
+      and w.clock.elapsed == 0 and any("silindi" in x for x in said), said[-2:])
+check("süre penceresi sıfırları gösterir", "<b>0 / " in w._reader_panels["timer"].lbl_doc.text() and not store.docs, w._reader_panels["timer"].lbl_doc.text())
+check("hedef ayarı kalır", w._rs("goal", 0) == 2)
+w._close_popover()
+w.goto_page(s.current_page + 1); w._remember_position(s, save=True)
+check("okumaya devam edince yeniden kaydeder", store.docs[store.key(s.path)]["page"] == s.current_page and os.path.exists(store.path))
+from ui.preferences import PreferencesDialog
+pd = PreferencesDialog(w); hits = []
+w.delete_reading_data = lambda: hits.append(1); pd.btn_reading.click(); del w.delete_reading_data
+check("Ayarlar'da da var", hits == [1]); pd.deleteLater()
+
 
 # -- sesli okuma (sahte motor)
 class _V:
@@ -287,7 +325,7 @@ check("bitince sonraki cümle", len(tts.said) == 2 and tts.said[1].startswith("B
 w._speech = (*w._speech[:3], len(w._speech[2]) - 1); w._speech_say(); tts.stateChanged.emit(_St("Ready"))
 pump(lambda: tts.said[-1].startswith("Sayfa 3"), 6)
 check("sayfa bitince sonraki sayfaya geçer", tts.said[-1] == "Sayfa 3 satir 1 burada." and s.current_page == 2, tts.said[-1])
-w._reader_popover("speech"); check("ses listesi: Türkçe başta", w._reader_panels["speech"].cb.itemData(0).startswith("tr")); w._close_popover()
+w._reader_popover("speech"); check("ses listesi: Türkçe başta", w._reader_panels["speech"].cb.itemData(1).startswith("tr")); w._close_popover()
 w._on_escape()
 check("Esc sesi durdurur ve boyayı siler", w._speech is None and not any(q.mark_items for q in v._pages) and w._reader_on)
 Fake.langs = ["en_US"]; w.speaker = None; said.clear(); w._voice_warned = False

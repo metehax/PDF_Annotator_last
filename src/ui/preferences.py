@@ -33,6 +33,7 @@ SEARCH_ENTRIES = (
     ("Çalışma klasörü", "Çalışma klasörü"), ("Otomatik kurtarma", "Çalışma klasörü"),
     ("Çıktıları çalışma klasörüne kaydet", "Çalışma klasörü"),
     ("Son kullanılan klasörü hatırla", "Genel"), ("Belgeleri kaldığım sayfadan aç", "Genel"),
+    ("Okuma verilerini sil", "Genel"),
     ("İşaretler başka PDF programlarında düzenlenebilsin", "Genel"), ("Birlikte aç listesi", "Genel"),
     ("Taranan belgelerin klasörü", "Tarama"), ("Telefondan gelen dosyaların klasörü", "Telefon aktarımı"),
     ("Telefon aktarımı boşta süresi / boyut sınırı / PIN", "Telefon aktarımı"),
@@ -131,6 +132,15 @@ class PreferencesDialog(QDialog):
         self.chk_resume.toggled.connect(
             lambda on: None if self._loading else self._main.settings.setValue("reader/resume", bool(on)))
         v.addWidget(self.chk_resume)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Okuma süresi, okunan sayfalar ve kaldığınız yer"))
+        row.addStretch(1)
+        self.btn_reading = QPushButton("Okuma verilerini sil…")
+        self.btn_reading.setObjectName("danger")
+        self.btn_reading.clicked.connect(lambda: self._main.delete_reading_data())
+        row.addWidget(self.btn_reading)
+        v.addLayout(row)
+        v.addWidget(_note("Bu kayıt yalnız bu bilgisayarda durur."))
         self.chk_real = QCheckBox("İşaretler başka PDF programlarında da düzenlenebilsin")
         self.chk_real.toggled.connect(self._real_changed)
         v.addWidget(self.chk_real)

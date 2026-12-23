@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 import crashguard
 import docsec
 import workspace
-from appinfo import app_settings, APP_TITLE, DESCRIPTION, PUBLISHER, VERSION
+from appinfo import app_settings, APP_TITLE, DESCRIPTION, PUBLISHER, SOURCE_URL, VERSION
 from fonts import register_app_fonts
 from models import (
     DocumentSession, ImageAnnotation, ImageTransformCommand, LinkAnnotation, RedactionAnnotation, TextAnnotation, ToolState,
@@ -1008,8 +1008,12 @@ class MainWindow(
     def _show_about(self):
         QMessageBox.about(self, "Hakkında",
                           f"<b>{APP_TITLE}</b> &nbsp; sürüm {VERSION}<br><br>{DESCRIPTION}.<br>"
-                          f"PySide6 + PyMuPDF<br><span style='color:gray'>{PUBLISHER}</span><br><br>"
-                          "Yazı tipi: Plus Jakarta Sans (SIL Açık Font Lisansı)")
+                          f"© 2026 {PUBLISHER}<br><br>"
+                          "Ücretsiz ve açık kaynaktır. Bu paket GNU AGPL-3.0 koşullarıyla, hiçbir garanti verilmeden dağıtılır; "
+                          "aynı koşullarla paylaşabilir ve değiştirebilirsiniz.<br>"
+                          f"Kaynak kodu: <a href='{SOURCE_URL}/tree/v{VERSION}'>{SOURCE_URL.split('//')[1]}</a><br><br>"
+                          "PyMuPDF, Qt (PySide6) ve başka açık kaynak bileşenler kullanır. Hepsinin lisans metni "
+                          "kurulum klasöründe: _internal\\lisanslar")
 
     # =====================================================================
     # Araç / renk seçimi
@@ -1434,6 +1438,8 @@ class MainWindow(
         for s in self.sessions:
             self._remember_position(s)
         self.exit_reader()
+        if self.speaker is not None:
+            self.speaker.close()
         self.reading_store.save()
         for s in self.sessions:
             self._drop_draft(s)                  # normal kapanış: kurtarma taslağı gerekmez

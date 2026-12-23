@@ -94,6 +94,13 @@ class ReadingStore:
         d.setdefault("pace", [])
         return d
 
+    def _peek(self, path: str) -> dict:
+        """Kaydı okur; yoksa oluşturmaz (istatistik göstermek iz bırakmasın)."""
+        return self.docs.get(self.key(path), {})
+
+    def seconds(self, path: str) -> float:
+        return float(self._peek(path).get("sec", 0.0))
+
     def set_position(self, path: str, page: int, frac: float, pages: int, today: Optional[str] = None) -> None:
         d = self.doc(path)
         new = (int(page), round(min(max(float(frac), 0.0), 1.0), 4), int(pages))
@@ -137,11 +144,11 @@ class ReadingStore:
         return fresh
 
     def pages_read(self, path: str) -> int:
-        return len(unpack_pages(self.doc(path)["read"]))
+        return len(unpack_pages(self._peek(path).get("read", "")))
 
     def pace(self, path: str) -> Optional[float]:
         """Sayfa başına saniye (ortanca) ya da henüz bilinmiyorsa None."""
-        p = self.doc(path)["pace"]
+        p = self._peek(path).get("pace", [])
         return statistics.median(p) if len(p) >= PACE_MIN_PAGES else None
 
     def remaining(self, path: str, page: int, pages: int) -> Optional[float]:
@@ -149,9 +156,27 @@ class ReadingStore:
         p = self.pace(path)
         return None if p is None else p * max(0, pages - page)
 
-    def reset_doc(self, path: str) -> None:
+    def forget_doc(self, path: str) -> bool:
+        """Bir belgenin yerini, süresini ve hızını siler (günlük toplamlar kalır). Diske yazılamazsa False."""
         self.docs.pop(self.key(path), None)
         self._dirty = True
+        return self.save()
+
+    def clear(self) -> bool:
+        """Bütün okuma kaydını bellekten ve diskten siler. Dosya silinemezse False."""
+        self.docs, self.days, self._dirty = {}, {}, False
+        done = True
+        for p in (self.path, self.path + ".part"):
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                done = False
+        if not done:
+            self._dirty = True                 # silinemedi: boş kayıt üzerine yazılsın
+            done = self.save()
+        return done
 
     def today(self, today: Optional[str] = None) -> Tuple[float, int]:
         d = self.days.get(today or _today(), {})

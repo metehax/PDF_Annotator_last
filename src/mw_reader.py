@@ -18,7 +18,7 @@ from PySide6.QtCore import (
     QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSettings, QStandardPaths, Qt, QTimer,
 )
 from PySide6.QtGui import QColor, QGuiApplication, QIntValidator
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QToolButton, QWidget
 
 import lightmodes
 import reading
@@ -81,9 +81,57 @@ class ReaderMixin:
             return
         shown = self.view._session is s and not self._overview()
         frac = self.view.position_frac() if shown else getattr(s, "resume_frac", 0.0) or 0.0
+        if getattr(s, "forgot_at", None) == (s.current_page, round(frac, 3)):
+            return                                       # veriler silindi, o günden beri yerinden oynamadı
+        s.forgot_at = None
         self.reading_store.set_position(s.path, s.current_page, frac, s.pdf.page_count)
         if save:
             self.reading_store.save()
+
+    def ask_delete_reading(self, title: str) -> str:
+        """"doc" | "all" | "" (vazgeçildi). `title`: açık belge (yoksa boş). Testte sahtelenir."""
+        box = QMessageBox(QMessageBox.Icon.Warning, "Okuma verilerini sil",
+                          "Silinenler: okuma süresi, okunan sayfalar, hız ve kaldığınız yer.", parent=self)
+        box.setInformativeText("Bu işlem geri alınamaz. Belgelerinize, notlarınıza ve işaretlerinize dokunulmaz; "
+                               "günlük hedef gibi ayarlar kalır.")
+        one = box.addButton("Yalnız bu belge", QMessageBox.ButtonRole.DestructiveRole) if title else None
+        if one is not None:
+            one.setToolTip(title)
+        everything = box.addButton("Tümünü sil", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        got = box.clickedButton()
+        return "all" if got is everything else "doc" if one is not None and got is one else ""
+
+    def delete_reading_data(self) -> bool:
+        """Okuma kaydını (bu belge ya da tümü) kalıcı olarak siler; açık pencerelerdeki sayımlar da sıfırlanır."""
+        s = self.active_session
+        what = self.ask_delete_reading(s.title if s is not None else "")
+        if not what:
+            return False
+        done = self.reading_store.clear() if what == "all" else self.reading_store.forget_doc(s.path)
+        for w in type(self).windows or [self]:
+            for x in w.sessions:
+                if what == "all" or reading.ReadingStore.key(x.path) == reading.ReadingStore.key(s.path):
+                    if getattr(x, "resume_frac", None) is not None:      # kayıttan gelen yer henüz gösterilmedi
+                        x.resume_frac, x.current_page = None, 0
+                    shown = w.view._session is x and not w._overview()
+                    x.forgot_at = (x.current_page, round(w.view.position_frac() if shown else 0.0, 3))
+            if what == "all":
+                w.clock.elapsed = 0.0
+            if w._reader_page is not None:               # şu anki sayfanın süresi baştan sayılır
+                w._reader_page = (*w._reader_page[:2], w.clock.elapsed)
+            w._reader_info()
+            if w._popover == "timer":
+                w._refresh_timer_panel()
+        if done:
+            self.toasts.show("Okuma verileri silindi." if what == "all" else "Bu belgenin okuma verileri silindi.", "success")
+        else:
+            QMessageBox.warning(self, "Silinemedi", "Okuma kaydı diskten silinemedi. Dosya başka bir programda açık olabilir:\n"
+                                + self.reading_store.path)
+        return done
 
     def _load_position(self, s) -> None:
         """Yeni açılan belgeyi kaldığı sayfaya ayarlar (gösterilince `_apply_resume` kaydırır)."""
@@ -253,6 +301,7 @@ class ReaderMixin:
             p.focusStart.connect(lambda: self._start_timer("focus"))
             p.countdownStart.connect(lambda: self._start_timer("countdown"))
             p.timerStop.connect(lambda: self._start_timer(""))
+            p.deleteRequested.connect(self.delete_reading_data)
         elif key == "scroll":
             p = ScrollPanel(ws, self._rs("speed", 5))
             p.speedChanged.connect(lambda v: self.settings.setValue("reader/speed", v))
@@ -808,27 +857,40 @@ class ReaderMixin:
             self.speaker.finished.connect(lambda: self._speech_step(1, auto=True))
             self.speaker.failed.connect(self._speech_failed)
             self.speaker.set_rate(self._rs("rate", 0))
-            voices = [k for k, _l in self.speaker.voices()]
-            want = self._rs("voice", "")
-            if want in voices or voices:
-                self.speaker.set_voice(want if want in voices else voices[0])
+            self.speaker.set_voice(self._voice_key())
+            self._rate_timer = QTimer(self)                  # hız değişince cümle yeni hızla baştan okunur
+            self._rate_timer.setSingleShot(True)
+            self._rate_timer.setInterval(300)
+            self._rate_timer.timeout.connect(lambda: self._speech_step(0))
         return self.speaker
+
+    def _voice_key(self, text: str = "") -> str:
+        """Kullanıcının seçtiği ses; seçmediyse (ya da o ses artık yoksa) metnin diline uygun olan."""
+        want = self._rs("voice", "")
+        return want if want in [k for k, _l in self.speaker.voices()] else self.speaker.voice_for(text)
 
     def _fill_voices(self):
         sp, p = self._get_speaker(), self._panel("speech")
         voices = sp.voices()
-        p.set_voices(voices, self._rs("voice", "") or (voices[0][0] if voices else ""))
-        p.note.setText("" if sp.turkish_available() else speech.NO_TURKISH)
-        p.note.setVisible(not sp.turkish_available())
+        auto = [("", "Metnin diline göre")] if len(voices) > 1 else []
+        p.set_voices(auto + voices, self._rs("voice", ""))
+        p.note.setText(speech.NO_TURKISH if not sp.turkish_available() else
+                       "Yerleşik ses Türkçe metinler içindir. Ses bu bilgisayarda üretilir, internet gerekmez.")
+        p.note.setVisible(not sp.turkish_available() or voices[0][0] == sp.BUILTIN)
         p.btn.setEnabled(bool(voices))
 
     def _speech_rate(self, v: int):
         self.settings.setValue("reader/rate", v)
         self._get_speaker().set_rate(v)
+        if self._speech is not None:
+            self._rate_timer.start()
 
     def _speech_voice(self, key: str):
         self.settings.setValue("reader/voice", key)
-        self._get_speaker().set_voice(key)
+        self._get_speaker()
+        s = self._speech
+        self.speaker.set_voice(self._voice_key(" ".join(x.text for x in s[2]) if s is not None and s[2] else ""))
+        self._speech_step(0)                                 # okunuyorsa cümle yeni sesle baştan
 
     def toggle_speech(self):
         if self._speech is not None:
@@ -864,6 +926,7 @@ class ReaderMixin:
                 self.toasts.show(speech.NO_TURKISH, "warning", timeout_ms=12000,
                                  action=("Yine de oku", lambda: self._speech_load(s, page, 0)))
                 return
+            self.speaker.set_voice(self._voice_key(" ".join(x.text for x in items)))
             self._speech = (s, page, items, len(items) - 1 if at < 0 else min(at, len(items) - 1))
             self._speech_say()
         self.ensure_words(s, page, then=ready, user=True)
@@ -882,6 +945,8 @@ class ReaderMixin:
         if not 0.08 * H < y < 0.72 * H:                   # okunan satır görünür alanda kalsın
             self.view._smooth_scroll_by(int(y - 0.28 * H))
         self._get_speaker().say(items[i].text)
+        if i + 1 < len(items):
+            self.speaker.prepare(items[i + 1].text)
 
     def _speech_step(self, d: int, auto=False):
         if self._speech is None or self._speech[2] is None:
