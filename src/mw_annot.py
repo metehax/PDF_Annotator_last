@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 import batchredact
 from models import (
     AddAnnotationCommand, Annotation, BlurAnnotation, HighlightAnnotation, ImageAnnotation, InkAnnotation,
-    LineAnnotation, MoveAnnotationCommand, NoteAnnotation, number_to_color, NumberAnnotation, RedactionAnnotation,
+    LineAnnotation, LinkAnnotation, MARK_STYLES, MoveAnnotationCommand, NoteAnnotation, number_to_color, NumberAnnotation, RedactionAnnotation,
     RemoveAnnotationCommand, ResizeAnnotationCommand, ShapeAnnotation, TextAnnotation, ZOrderCommand,
 )
 from pdf_engine import load_image_bytes_from_path, qimage_to_png_bytes
@@ -478,6 +478,15 @@ class AnnotMixin:
         if batchredact.is_redaction(ann):
             act_batch = menu.addAction(icon("redact"), "Diğer PDF'lere Uygula…")
             menu.addSeparator()
+        extra = {}
+        if isinstance(ann, LinkAnnotation):
+            extra[menu.addAction(icon("link"), "Bağlantıya Git")] = lambda pg: self.follow_link(pg, ann)
+            extra[menu.addAction(icon("edit_text"), "Hedefi Değiştir…")] = lambda pg: self.edit_link(ann, pg)
+            menu.addSeparator()
+        elif isinstance(ann, (HighlightAnnotation, InkAnnotation, LineAnnotation, ShapeAnnotation)):
+            extra[menu.addAction(icon("comment"), "Açıklamayı Düzenle…" if ann.comment else "Açıklama Ekle…")] = \
+                lambda pg: self.edit_mark_comment(ann, pg)
+            menu.addSeparator()
         act_front = menu.addAction(icon("bring_front"), "En Öne Getir")
         act_back = menu.addAction(icon("send_back"), "En Arkaya Gönder")
         menu.addSeparator()
@@ -500,6 +509,9 @@ class AnnotMixin:
         page = self.view.page_of_item(gitem)
         if page is None and s:
             page = s.current_page
+        if chosen in extra:
+            extra[chosen](page)
+            return
         if chosen == act_front and s and ann:
             s.undo_stack.push(ZOrderCommand(s, page, ann, True, on_change=self._on_session_change))
         elif chosen == act_back and s and ann:
@@ -519,7 +531,9 @@ class AnnotMixin:
         if isinstance(ann, ShapeAnnotation):
             return ("rect", "Dörtgen") if ann.kind == "rect" else ("oval", "Oval")
         if isinstance(ann, HighlightAnnotation):
-            return "highlight", "Vurgu"
+            return ann.style, MARK_STYLES[ann.style] + (f": {ann.comment[:20]}" if ann.comment else "")
+        if isinstance(ann, LinkAnnotation):
+            return "link", "Bağlantı: " + ann.describe()[:24]
         if isinstance(ann, RedactionAnnotation):
             return ("edit_text", "Silinen orijinal metin") if getattr(ann, "quiet", False) \
                 else ("redact", "Sansür (kalıcı)")

@@ -15,6 +15,7 @@ import pymupdf as fitz
 from PySide6.QtWidgets import QDialog
 
 import verdiff
+import importers
 from pdf_engine import image_to_pdf_document, is_image_path
 from ui.desk import path_key
 from ui.verdiffui import DiffWindow, older_first, PickDialog
@@ -55,6 +56,8 @@ class VersionsMixin:
         def read():
             if is_image_path(path):
                 return image_to_pdf_document(path)[0]
+            if importers.is_import_path(path):
+                return fitz.open(stream=importers.convert(path).data, filetype="pdf")
             doc = fitz.open(path)
             if doc.needs_pass:
                 raise ValueError(f"“{os.path.basename(path)}” parola korumalı. Önce açıp parolasını girin.")

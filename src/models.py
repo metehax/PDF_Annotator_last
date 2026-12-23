@@ -36,7 +36,7 @@ import pymupdf as fitz
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform,
+    QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QTransform,
     QUndoCommand, QUndoStack,
 )
 from PySide6.QtWidgets import (
@@ -76,6 +76,14 @@ def number_to_color(n: int, saturation: int = 200, value: int = 225) -> QColor:
     c = QColor()
     c.setHsv(hue, saturation, value)
     return c
+
+
+DASHES = {"dash": (3.5, 2.6), "dot": (0.05, 2.1)}      # çizgi kalınlığının katı (Qt'nin beklediği birim)
+
+
+def dash_pdf(dash: str, width: float) -> Optional[str]:
+    """PDF kesik çizgi deseni; düz çizgide None."""
+    return "[" + " ".join(f"{k * max(0.3, width):.2f}" for k in DASHES[dash]) + "] 0" if dash in DASHES else None
 
 
 def arrow_wing_points(p1, p2, size: float = 12.0, angle_deg: float = 28.0):
@@ -183,9 +191,20 @@ class Annotation:
     """Tüm işaret türlerinin ortak arayüzü."""
 
     TYPE: str = "base"
+    comment: str = ""                  # işarete eklenen açıklama (Acrobat'ta "yorum")
+    author: str = ""
 
     def __init__(self) -> None:
         self.uid: str = uuid.uuid4().hex
+
+    def _meta(self) -> dict:
+        """to_dict'e yalnız dolu olan ortak alanlar girer."""
+        return {k: v for k, v in (("comment", self.comment), ("author", self.author)) if v}
+
+    def _tip(self, item: QGraphicsItem) -> QGraphicsItem:
+        if self.comment:
+            item.setToolTip(f"{self.author}\n{self.comment}".strip())
+        return item
 
     # -- Qt sahnesi -----------------------------------------------------
     def create_item(self) -> QGraphicsItem:
@@ -216,7 +235,10 @@ class Annotation:
     @staticmethod
     def from_dict(d: dict) -> "Annotation":
         cls = _ANNOTATION_REGISTRY[d["type"]]
-        return cls._from_dict(d)
+        obj = cls._from_dict(d)
+        if d["type"] != "note":            # not kendi yazarını tutar
+            obj.comment, obj.author = d.get("comment", ""), d.get("author", "")
+        return obj
 
     @classmethod
     def _from_dict(cls, d: dict) -> "Annotation":
@@ -476,7 +498,7 @@ class InkAnnotation(Annotation):
         c.setAlphaF(self.opacity)
         pen.setColor(c)
         item.setPen(pen)
-        return item
+        return self._tip(item)
 
     def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         color = qcolor_to_fitz(self.color)
@@ -498,7 +520,7 @@ class InkAnnotation(Annotation):
 
     def to_dict(self) -> dict:
         return dict(type=self.TYPE, uid=self.uid, points=[list(p) for p in self.points],
-                    color=color_to_hex_alpha(self.color), width=self.width, opacity=self.opacity)
+                    color=color_to_hex_alpha(self.color), width=self.width, opacity=self.opacity, **self._meta())
 
     @classmethod
     def _from_dict(cls, d):
@@ -511,13 +533,15 @@ class InkAnnotation(Annotation):
 @_register("line")
 class LineAnnotation(Annotation):
     def __init__(self, p1, p2, color: QColor, width: float,
-                 opacity: float = 1.0, arrow: bool = True):
+                 opacity: float = 1.0, arrow: bool = True, both: bool = False, dash: str = ""):
         super().__init__()
         self.p1, self.p2 = tuple(p1), tuple(p2)
         self.color = QColor(color)
         self.width = float(width)
         self.opacity = float(opacity)
         self.arrow = arrow
+        self.both = bool(both)             # ok iki uçta da
+        self.dash = dash if dash in DASHES else ""
 
     def _segments(self):
         segs = [(self.p1, self.p2)]
@@ -525,27 +549,41 @@ class LineAnnotation(Annotation):
             w1, w2 = arrow_wing_points(self.p1, self.p2, size=max(10.0, self.width * 3.5))
             segs.append((self.p2, w1))
             segs.append((self.p2, w2))
+            if self.both:
+                for w in arrow_wing_points(self.p2, self.p1, size=max(10.0, self.width * 3.5)):
+                    segs.append((self.p1, w))
         return segs
 
     def create_item(self) -> QGraphicsItem:
-        path = QPainterPath()
-        for a, b in self._segments():
-            path.moveTo(*a)
-            path.lineTo(*b)
-        item = QGraphicsPathItem(path)
-        pen = QPen(self.color, self.width)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         c = QColor(self.color)
         c.setAlphaF(self.opacity)
-        pen.setColor(c)
+        pen = QPen(c, self.width)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        segs = self._segments()
+        path = QPainterPath()
+        for a, b in segs[0 if not self.dash else 1:]:
+            path.moveTo(*a)
+            path.lineTo(*b)
+        if self.dash:                              # gövde kesik, ok uçları düz çizilir
+            stroke = QPainterPathStroker(pen)
+            stroke.setDashPattern(list(DASHES[self.dash]))
+            body = QPainterPath(QPointF(*self.p1))
+            body.lineTo(*self.p2)
+            solid = QPainterPathStroker(pen)
+            path = stroke.createStroke(body).united(solid.createStroke(path) if len(segs) > 1 else QPainterPath())
+            item = QGraphicsPathItem(path)
+            item.setBrush(QBrush(c))
+            item.setPen(QPen(Qt.PenStyle.NoPen))
+            return self._tip(item)
+        item = QGraphicsPathItem(path)
         item.setPen(pen)
-        return item
+        return self._tip(item)
 
     def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         color = qcolor_to_fitz(self.color)
-        for a, b in self._segments():
-            page.draw_line(pl.pt(*a), pl.pt(*b), color=color,
+        for i, (a, b) in enumerate(self._segments()):
+            page.draw_line(pl.pt(*a), pl.pt(*b), color=color, dashes=dash_pdf(self.dash, self.width) if i == 0 else None,
                             width=self.width, stroke_opacity=self.opacity, lineCap=1)
 
     def translate(self, dx, dy) -> None:
@@ -555,12 +593,12 @@ class LineAnnotation(Annotation):
     def to_dict(self) -> dict:
         return dict(type=self.TYPE, uid=self.uid, p1=list(self.p1), p2=list(self.p2),
                     color=color_to_hex_alpha(self.color), width=self.width,
-                    opacity=self.opacity, arrow=self.arrow)
+                    opacity=self.opacity, arrow=self.arrow, both=self.both, dash=self.dash, **self._meta())
 
     @classmethod
     def _from_dict(cls, d):
         obj = cls(tuple(d["p1"]), tuple(d["p2"]), color_from_hex_alpha(d["color"]),
-                  d["width"], d.get("opacity", 1.0), d.get("arrow", True))
+                  d["width"], d.get("opacity", 1.0), d.get("arrow", True), d.get("both", False), d.get("dash", ""))
         obj.uid = d.get("uid", obj.uid)
         return obj
 
@@ -568,8 +606,9 @@ class LineAnnotation(Annotation):
 @_register("shape")
 class ShapeAnnotation(Annotation):
     def __init__(self, rect: QRectF, kind: str, fill: Optional[QColor], outline: Optional[QColor],
-                 width: float, fill_opacity: float):
+                 width: float, fill_opacity: float, dash: str = ""):
         super().__init__()
+        self.dash = dash if dash in DASHES else ""
         self.rect = QRectF(rect).normalized()
         self.kind = kind  # "rect" | "oval"
         self.fill = QColor(fill) if fill else None
@@ -590,17 +629,20 @@ class ShapeAnnotation(Annotation):
             pen = QPen(self.outline, self.width)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)           # köşe/uçlar yuvarlak: çıktıdaki lineCap/lineJoin=1 ile aynı
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            if self.dash:
+                pen.setDashPattern(list(DASHES[self.dash]))
             item.setPen(pen)
         else:
             item.setPen(QPen(Qt.PenStyle.NoPen))
-        return item
+        return self._tip(item)
 
     def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         r = pl.rect(self.rect)
         fill = qcolor_to_fitz(self.fill)
         outline = qcolor_to_fitz(self.outline)
         common = dict(color=outline, fill=fill, width=self.width if outline else 0,
-                      fill_opacity=self.fill_opacity, stroke_opacity=1, lineCap=1, lineJoin=1)
+                      fill_opacity=self.fill_opacity, stroke_opacity=1, lineCap=1, lineJoin=1,
+                      dashes=dash_pdf(self.dash, self.width))
         (page.draw_oval if self.kind == "oval" else page.draw_rect)(r, **common)
 
     def translate(self, dx, dy) -> None:
@@ -618,56 +660,102 @@ class ShapeAnnotation(Annotation):
                     kind=self.kind,
                     fill=color_to_hex_alpha(self.fill) if self.fill else None,
                     outline=color_to_hex_alpha(self.outline) if self.outline else None,
-                    width=self.width, fill_opacity=self.fill_opacity)
+                    width=self.width, fill_opacity=self.fill_opacity, dash=self.dash, **self._meta())
 
     @classmethod
     def _from_dict(cls, d):
         x, y, w, h = d["rect"]
         fill = color_from_hex_alpha(d["fill"]) if d.get("fill") else None
         outline = color_from_hex_alpha(d["outline"]) if d.get("outline") else None
-        obj = cls(QRectF(x, y, w, h), d["kind"], fill, outline, d["width"], d["fill_opacity"])
+        obj = cls(QRectF(x, y, w, h), d["kind"], fill, outline, d["width"], d["fill_opacity"], d.get("dash", ""))
         obj.uid = d.get("uid", obj.uid)
         return obj
 
 
+class _MarkItem(QGraphicsRectItem):
+    """Vurgu / altı çizili / üstü çizili. Fosforlu kalem gerçek kalem gibi boyar (çarpma): alttaki yazı soluklaşmaz."""
+    multiply = True                    # koyu sayfa ışığında çarpma görünmez; görünüm bunu kapatır
+
+    def __init__(self, ann: "HighlightAnnotation"):
+        super().__init__(ann.rect)
+        self.ann = ann
+
+    def paint(self, painter, option, widget=None):
+        a = self.ann
+        c = QColor(a.color)
+        c.setAlphaF(a.opacity)
+        painter.save()
+        if a.style == "highlight" and _MarkItem.multiply:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+        for r in a.shapes():
+            painter.fillRect(r, c)
+        painter.restore()
+
+
+MARK_STYLES = {"highlight": "Vurgu", "underline": "Altı çizili", "strike": "Üstü çizili"}
+
+
 @_register("highlight")
 class HighlightAnnotation(Annotation):
-    def __init__(self, rect: QRectF, color: QColor, opacity: float):
+    """Metin işareti: fosforlu vurgu, altını ya da üstünü çizme. Seçilen her satır için bir kutu (`rects`)."""
+
+    def __init__(self, rect: QRectF, color: QColor, opacity: float, rects: Optional[List[QRectF]] = None,
+                 style: str = "highlight"):
         super().__init__()
-        self.rect = QRectF(rect).normalized()
+        self.rects = [QRectF(r).normalized() for r in (rects or [rect])]
         self.color = QColor(color)
         self.opacity = float(opacity)
+        self.style = style if style in MARK_STYLES else "highlight"
+
+    @property
+    def rect(self) -> QRectF:
+        out = QRectF(self.rects[0])
+        for r in self.rects[1:]:
+            out = out.united(r)
+        return out
+
+    def shapes(self) -> List[QRectF]:
+        """Boyanacak kutular: vurguda satırın kendisi, çizgilerde ince şerit."""
+        if self.style == "highlight":
+            return self.rects
+        out = []
+        for r in self.rects:
+            t = max(0.8, min(2.4, r.height() * 0.075))
+            y = r.bottom() - t * 1.2 if self.style == "underline" else r.top() + r.height() * 0.54 - t / 2
+            out.append(QRectF(r.left(), y, r.width(), t))
+        return out
 
     def create_item(self) -> QGraphicsItem:
-        item = QGraphicsRectItem(self.rect)
-        c = QColor(self.color)
-        c.setAlphaF(self.opacity)
-        item.setBrush(QBrush(c))
+        item = _MarkItem(self)
         item.setPen(QPen(Qt.PenStyle.NoPen))
-        return item
+        return self._tip(item)
 
     def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
-        r = pl.rect(self.rect)
-        page.draw_rect(r, color=None, fill=qcolor_to_fitz(self.color), fill_opacity=self.opacity)
+        for r in self.shapes():
+            page.draw_rect(pl.rect(r), color=None, fill=qcolor_to_fitz(self.color), fill_opacity=self.opacity)
 
     def translate(self, dx, dy) -> None:
-        self.rect.translate(dx, dy)
+        self.rects = [r.translated(dx, dy) for r in self.rects]
 
     def get_rect(self) -> Optional[QRectF]:
         return QRectF(self.rect)
 
     def set_rect(self, rect: QRectF) -> None:
-        self.rect = QRectF(rect).normalized()
+        old, new = self.rect, QRectF(rect).normalized()
+        kx, ky = new.width() / max(0.01, old.width()), new.height() / max(0.01, old.height())
+        self.rects = [QRectF(new.left() + (r.left() - old.left()) * kx, new.top() + (r.top() - old.top()) * ky,
+                             r.width() * kx, r.height() * ky) for r in self.rects]
 
     def to_dict(self) -> dict:
         return dict(type=self.TYPE, uid=self.uid,
                     rect=[self.rect.x(), self.rect.y(), self.rect.width(), self.rect.height()],
-                    color=color_to_hex_alpha(self.color), opacity=self.opacity)
+                    color=color_to_hex_alpha(self.color), opacity=self.opacity, style=self.style,
+                    rects=[[r.x(), r.y(), r.width(), r.height()] for r in self.rects], **self._meta())
 
     @classmethod
     def _from_dict(cls, d):
-        x, y, w, h = d["rect"]
-        obj = cls(QRectF(x, y, w, h), color_from_hex_alpha(d["color"]), d["opacity"])
+        obj = cls(QRectF(*d["rect"]), color_from_hex_alpha(d["color"]), d["opacity"],
+                  [QRectF(*r) for r in d.get("rects") or []], d.get("style", "highlight"))
         obj.uid = d.get("uid", obj.uid)
         return obj
 
@@ -1121,7 +1209,7 @@ class NoteAnnotation(Annotation):
         group.setToolTip(f"{self.author} · {self.created}\n{self.full_text()}")
         return group
 
-    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT):
         annot = page.add_text_annot(pl.rect((self.x, self.y, self.x + self.SIZE, self.y + self.SIZE)).tl, self.full_text(), icon="Note")
         try:
             annot.set_colors(stroke=qcolor_to_fitz(self.color))
@@ -1129,6 +1217,7 @@ class NoteAnnotation(Annotation):
             annot.update()
         except Exception:
             pass
+        return annot
 
     def translate(self, dx, dy) -> None:
         self.x += dx
@@ -1152,6 +1241,184 @@ class NoteAnnotation(Annotation):
         obj = cls(d["x"], d["y"], d.get("text", ""), color_from_hex_alpha(d["color"]),
                   d.get("author", ""), d.get("created", ""), d.get("done", False),
                   d.get("replies", []))
+        obj.uid = d.get("uid", obj.uid)
+        return obj
+
+
+@_register("link")
+class LinkAnnotation(Annotation):
+    """Tıklanabilir alan: aynı belgede bir sayfaya ya da bir web / e-posta adresine götürür. Çıktıda yalnız
+    bağlantı yazılır; mavi çerçeve ekranda nerede olduğunu gösterir."""
+
+    def __init__(self, rect: QRectF, uri: str = "", page: int = -1):
+        super().__init__()
+        self.rect = QRectF(rect).normalized()
+        self.uri = uri
+        self.page = int(page)
+        self.target_list: Optional[list] = None      # hedef sayfanın işaret listesi: sayfa taşınınca hedef de taşınır
+
+    def describe(self) -> str:
+        return self.uri or (f"Sayfa {self.page + 1}" if self.page >= 0 else "Hedef sayfa silinmiş")
+
+    def create_item(self) -> QGraphicsItem:
+        item = QGraphicsRectItem(self.rect)
+        item.setBrush(QBrush(QColor(29, 114, 194, 26)))
+        pen = QPen(QColor(29, 114, 194, 170), 1.0, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        item.setPen(pen)
+        item.setToolTip(f"{self.describe()}\nGitmek için Ctrl+tık")
+        return item
+
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+        d = {"from": pl.rect(self.rect)}
+        if self.uri:
+            d.update(kind=fitz.LINK_URI, uri=self.uri)
+        elif 0 <= self.page < page.parent.page_count:
+            d.update(kind=fitz.LINK_GOTO, page=self.page, to=fitz.Point(0, 0), zoom=0)
+        else:
+            return
+        page.insert_link(d)
+
+    def translate(self, dx, dy) -> None:
+        self.rect.translate(dx, dy)
+
+    def get_rect(self) -> Optional[QRectF]:
+        return QRectF(self.rect)
+
+    def set_rect(self, rect: QRectF) -> None:
+        self.rect = QRectF(rect).normalized()
+
+    def to_dict(self) -> dict:
+        r = self.rect
+        return dict(type=self.TYPE, uid=self.uid, rect=[r.x(), r.y(), r.width(), r.height()], uri=self.uri, page=self.page)
+
+    @classmethod
+    def _from_dict(cls, d):
+        obj = cls(QRectF(*d["rect"]), d.get("uri", ""), d.get("page", -1))
+        obj.uid = d.get("uid", obj.uid)
+        return obj
+
+
+PT_MM = 25.4 / 72.0                    # bir puntonun gerçek uzunluğu (mm)
+UNITS = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "km": 1_000_000.0, "inç": 25.4}
+
+
+def tr_number(v: float, decimals: int = 2) -> str:
+    """1234.5 → 1.234,5 (sondaki sıfırlar atılır)."""
+    s = f"{v:,.{decimals}f}".replace(",", "\0").replace(".", ",").replace("\0", ".")
+    return s.rstrip("0").rstrip(",") if "," in s else s
+
+
+@_register("measure")
+class MeasureAnnotation(Annotation):
+    """Ölçülü çizgi (iki nokta) ya da alan (çokgen). `ratio`: sayfadaki 1 pt'nin gerçekte kaç mm olduğu."""
+    FONT = 9.0
+
+    def __init__(self, points, color: QColor, ratio: float = PT_MM, unit: str = "cm", closed: bool = False,
+                 width: float = 1.4):
+        super().__init__()
+        self.points = [(float(x), float(y)) for x, y in points]
+        self.color = QColor(color)
+        self.ratio = float(ratio)
+        self.unit = unit if unit in UNITS else "cm"
+        self.closed = bool(closed) and len(self.points) > 2
+        self.width = float(width)
+
+    # -- değerler -------------------------------------------------------
+    def length_pt(self) -> float:
+        pts = self.points + self.points[:1] if self.closed else self.points
+        return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+
+    def area_pt(self) -> float:
+        pts = self.points + self.points[:1]
+        return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:]))) / 2 if self.closed else 0.0
+
+    def label(self) -> str:
+        k = self.ratio / UNITS[self.unit]
+        dec = 1 if self.unit == "mm" else 2
+        length = f"{tr_number(self.length_pt() * k, dec)} {self.unit}"
+        return f"{tr_number(self.area_pt() * k * k, 2)} {self.unit}²  (çevre {length})" if self.closed else length
+
+    def _anchor(self) -> Tuple[float, float]:
+        n = len(self.points)
+        return sum(p[0] for p in self.points) / n, sum(p[1] for p in self.points) / n
+
+    def _ticks(self) -> list:
+        """Uzunluk çizgisinin iki ucundaki dik çentikler."""
+        if self.closed or len(self.points) < 2:
+            return []
+        out = []
+        for (x, y), (ox, oy) in ((self.points[0], self.points[1]), (self.points[-1], self.points[-2])):
+            d = math.hypot(ox - x, oy - y) or 1.0
+            nx, ny = -(oy - y) / d * 4.5, (ox - x) / d * 4.5
+            out.append(((x - nx, y - ny), (x + nx, y + ny)))
+        return out
+
+    # -- çizim -----------------------------------------------------------
+    def create_item(self) -> QGraphicsItem:
+        group = QGraphicsItemGroup()
+        path = QPainterPath(QPointF(*self.points[0]))
+        for p in self.points[1:]:
+            path.lineTo(*p)
+        if self.closed:
+            path.closeSubpath()
+        for a, b in self._ticks():
+            path.moveTo(*a)
+            path.lineTo(*b)
+        line = QGraphicsPathItem(path)
+        line.setPen(QPen(self.color, self.width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        if self.closed:
+            fill = QColor(self.color)
+            fill.setAlphaF(0.12)
+            line.setBrush(QBrush(fill))
+        group.addToGroup(line)
+        text = QGraphicsSimpleTextItem(self.label())
+        f = QFont("Arial")
+        f.setPixelSize(int(self.FONT * 4))                 # büyük çizilip küçültülür: yakınlaştırınca da düzgün
+        f.setBold(True)
+        text.setFont(f)
+        text.setBrush(QBrush(self.color.darker(115)))
+        text.setScale(0.25)
+        r = text.boundingRect()
+        w, h = r.width() / 4, r.height() / 4
+        x, y = self._anchor()
+        back = QGraphicsRectItem(x - w / 2 - 3, y - h / 2 - 1.5, w + 6, h + 3)
+        back.setBrush(QBrush(QColor(255, 255, 255, 235)))
+        back.setPen(QPen(self.color, 0.6))
+        text.setPos(x - w / 2, y - h / 2)
+        group.addToGroup(back)
+        group.addToGroup(text)
+        return self._tip(group)
+
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+        color = qcolor_to_fitz(self.color)
+        pts = [pl.pt(*p) for p in self.points]
+        if self.closed:
+            page.draw_polyline(pts, color=color, fill=color, fill_opacity=0.12, width=self.width, closePath=True, lineJoin=1)
+        else:
+            page.draw_polyline(pts, color=color, width=self.width, lineCap=1, lineJoin=1)
+        for a, b in self._ticks():
+            page.draw_line(pl.pt(*a), pl.pt(*b), color=color, width=self.width, lineCap=1)
+        fname, ffile = (font_ctx[0], font_ctx[1]) if font_ctx else ("helv", None)
+        font = fitz.Font(fontfile=ffile) if ffile else fitz.Font("helv")
+        text = self.label()
+        w, h = font.text_length(text, fontsize=self.FONT), self.FONT * 1.2
+        x, y = self._anchor()
+        page.draw_rect(pl.rect(QRectF(x - w / 2 - 3, y - h / 2 - 1.5, w + 6, h + 3)), color=color, fill=(1, 1, 1), width=0.6)
+        page.insert_text(pl.pt(x - w / 2, y + self.FONT * 0.35), text, fontname=fname, fontsize=self.FONT,
+                         color=qcolor_to_fitz(self.color.darker(115)), rotate=pl.rot, **({"fontfile": ffile} if ffile else {}))
+
+    def translate(self, dx, dy) -> None:
+        self.points = [(x + dx, y + dy) for x, y in self.points]
+
+    def to_dict(self) -> dict:
+        return dict(type=self.TYPE, uid=self.uid, points=[list(p) for p in self.points], color=color_to_hex_alpha(self.color),
+                    ratio=self.ratio, unit=self.unit, closed=self.closed, width=self.width, **self._meta())
+
+    @classmethod
+    def _from_dict(cls, d):
+        obj = cls(d["points"], color_from_hex_alpha(d["color"]), d.get("ratio", PT_MM), d.get("unit", "cm"),
+                  d.get("closed", False), d.get("width", 1.4))
         obj.uid = d.get("uid", obj.uid)
         return obj
 
@@ -1196,7 +1463,17 @@ class ToolState:
         self.stroke_color = QColor("#e63946")
         self.fill_color = QColor("#ffd166")
         self.text_color = QColor("#1d3557")
-        self.hl_color = QColor("#fff176")
+        self.hl_color = QColor("#ffe94d")
+        self.hl_opacity = 0.55
+        self.mark_color = QColor("#e63946")   # altı / üstü çizili
+        self.line_both = False           # ok iki uçta
+        self.line_dash = ""              # "" | "dash" | "dot"
+        self.shape_dash = ""
+        self.measure_kind = "length"     # "length" | "area"
+        self.measure_ratio = PT_MM       # 1 pt = kaç mm (gerçek)
+        self.measure_unit = "cm"
+        self.measure_color = QColor("#1d72c2")
+        self.calibrating = False         # sonraki uzunluk çizimi ölçeği belirler
         self.redact_color = QColor("#000000")
         self.redact_label = ""            # sansür kutusuna yazılacak etiket (boş = yok)
         self.number_color = QColor("#e63946")
@@ -1345,6 +1622,58 @@ class TextStateCommand(_AnnotationCommandBase):
     def undo(self):
         self.ann.restore(self.old)
         self._notify()
+
+
+class AnnotationStateCommand(_AnnotationCommandBase):
+    """Seçili işaretin özelliklerini (renk, kalınlık, desen, açıklama…) değiştirir: {alan: yeni değer}.
+    Sürgüyü sürüklerken oluşan ardışık değişimler tek geri alma adımında birleşir."""
+
+    def __init__(self, session, page, ann: Annotation, changes: dict, on_change=None, label="İşareti değiştir",
+                 merge_key: str = ""):
+        super().__init__(session, page, on_change, label)
+        self.ann, self.new, self.merge_key = ann, dict(changes), merge_key
+        self.old = {k: getattr(ann, k) for k in changes}
+
+    def id(self):
+        return 7302 if self.merge_key else -1
+
+    def mergeWith(self, other):
+        if not isinstance(other, AnnotationStateCommand) or other.ann is not self.ann or other.merge_key != self.merge_key:
+            return False
+        self.new = other.new
+        return True
+
+    def _put(self, vals):
+        for k, v in vals.items():
+            setattr(self.ann, k, v)
+        self._notify()
+
+    def redo(self):
+        self._put(self.new)
+
+    def undo(self):
+        self._put(self.old)
+
+
+class TocCommand(QUndoCommand):
+    """İçindekiler listesini değiştirir (`outline` biçiminde önce / sonra)."""
+
+    def __init__(self, session, old: list, new: list, on_change=None, label="İçindekileri düzenle"):
+        super().__init__(label)
+        self.session, self.old, self.new, self.on_change = session, old, new, on_change
+
+    def _put(self, toc):
+        import outline
+        with self.session.pdf.lock:
+            outline.write(self.session.pdf.doc, toc)
+        if self.on_change:
+            self.on_change(self.session)
+
+    def redo(self):
+        self._put(self.new)
+
+    def undo(self):
+        self._put(self.old)
 
 
 class ResizeAnnotationCommand(_AnnotationCommandBase):
@@ -1788,6 +2117,10 @@ class DocumentSession:
         self.number_counter: Optional[int] = None     # None = henüz başlamadı
         self.dirty = False
         self.rotations: Dict[int, int] = {}            # sayfa -> ek döndürme (derece, 90'ın katı)
+        pdf.marks_of = lambda i: self.annotations.get(i) or ()      # küçük resimler işaretleri de göstersin
+        self.measure: Optional[tuple] = None           # belgenin ölçeği: (oran, birim)
+        self.mark_rev = 0                              # ilk sayfanın işaretleri değiştikçe artar (tuval kartı)
+        self.disk_current = not getattr(pdf, "converted", False)     # diskteki dosya, son kaydedilen durumla aynı mı
         self.pinned = False                            # sabitlenmiş sekme (solda, dar, kapatma düğmesiz)
 
     def page_state(self) -> Tuple[List[list], List[int]]:
@@ -1796,7 +2129,14 @@ class DocumentSession:
         return ([self.annotations.get(i, []) for i in range(n)], [self.rotations.get(i, 0) for i in range(n)])
 
     def set_page_state(self, anns: List[list], rots: List[int]) -> None:
+        links = [a for lst in {id(x): x for x in [*self.annotations.values(), *anns]}.values() for a in lst
+                 if isinstance(a, LinkAnnotation) and not a.uri]
+        for a in links:
+            a.target_list = self.annotations.get(a.page, a.target_list)
         self.annotations = {i: lst for i, lst in enumerate(anns)}
+        where = {id(lst): i for i, lst in self.annotations.items()}
+        for a in links:
+            a.page = where.get(id(a.target_list), -1)
         self.rotations = {i: r for i, r in enumerate(rots) if r}
         self.current_page = max(0, min(self.current_page, len(anns) - 1))
 
@@ -1812,6 +2152,8 @@ class DocumentSession:
     def to_project_dict(self) -> dict:
         return dict(
             version=1,
+            measure=list(self.measure) if self.measure else None,
+            annots_taken=True,            # belgedeki PDF işaretleri de bu listenin içinde
             source_pdf=os.path.abspath(self.path),
             title=self.title,
             rotations={str(k): v for k, v in self.rotations.items()},
@@ -1820,12 +2162,15 @@ class DocumentSession:
         )
 
     def load_project_dict(self, d: dict) -> None:
-        self.annotations = {i: [] for i in range(self.pdf.page_count)}
+        # eski projede belgenin kendi işaretleri listede yoktur: açılışta okunanlar korunur
+        own = {} if d.get("annots_taken") else self.annotations
+        self.annotations = {i: list(own.get(i, [])) for i in range(self.pdf.page_count)}
         for page_str, anns in d.get("annotations", {}).items():
             page = int(page_str)
             if page not in self.annotations:
                 continue
-            self.annotations[page] = [Annotation.from_dict(a) for a in anns]
+            self.annotations[page] += [Annotation.from_dict(a) for a in anns]
         self.rotations = {int(k): v for k, v in d.get("rotations", {}).items()}
+        self.measure = tuple(d["measure"]) if d.get("measure") else None
         self.undo_stack.clear()
         self.dirty = False

@@ -20,7 +20,7 @@ import batchredact
 import deskflow as wf
 from models import AddAnnotationCommand, RotatePagesCommand
 from mw_common import _OpenCancelled
-from pdf_engine import is_image_path
+from pdf_engine import is_image_path, is_openable
 from ui.batchdlg import ask_batch_redact
 from ui.desk import DocCard, GROUP_COLORS, GroupFrame, path_key
 from ui.flow import StepNode
@@ -470,7 +470,7 @@ class DeskMixin:
         try:
             merged = fitz.open()
             for t in targets:
-                src = t.pdf._annotated_copy(t.annotations, self.font_ctx)
+                src = t.pdf._annotated_copy(t.annotations, self.font_ctx, real=True)
                 merged.insert_pdf(src)
                 src.close()
             merged.save(out, garbage=3, deflate=True)
@@ -591,7 +591,7 @@ class DeskMixin:
         masaya eklenir), PDF'ler belge olarak açılır. Hiçbir dosya sessizce yok sayılmaz."""
         dirs = [p for p in paths if os.path.isdir(p)]
         files = [p for p in paths if not os.path.isdir(p)]
-        pdfs = [p for p in files if p.lower().endswith(".pdf")]
+        pdfs = [p for p in files if is_openable(p) and not is_image_path(p)]       # PDF'e çevrilenler dahil
         images = [p for p in files if is_image_path(p)]
         pics = collect_images(dirs, self.gallery.chk_recursive.isChecked()) if self._gallery_on else []
         later = None
@@ -611,13 +611,13 @@ class DeskMixin:
         elif images:
             self.open_paths(images)
         elif files and not self._dropped_known(files):
-            self.toasts.show("Bu dosya türü açılamaz. PDF ya da resim ekleyin.", "warning")
+            self.toasts.show("Bu dosya türü açılamaz. PDF, resim, Word, Excel, UDF, e-posta ya da e-kitap ekleyin.", "warning")
         if later:
             self.toasts.show(later[0], "info", action=(later[1], later[2]), timeout_ms=9000)
 
     @staticmethod
     def _dropped_known(files):
-        return any(p.lower().endswith(".pdf") or is_image_path(p) for p in files)
+        return any(is_openable(p) for p in files)
 
     def _open_pdf_files(self, paths):
         """Zaten açık olanları yeniden açmaz; çok sayıda dosyada önce sorar."""

@@ -19,6 +19,8 @@ class CompareMixin:
         if getattr(self, "_compare_sync", False):
             return
         s = self.active_session
+        if checked:
+            self.exit_reader()
         if checked and s is not None:
             other = next((t for t in self._mru + self.sessions if t is not s and t in self.sessions), s)
             self._open_compare(s, other)

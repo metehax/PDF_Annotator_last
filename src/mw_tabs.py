@@ -196,6 +196,9 @@ class TabsMixin:
     def _detach_session(self, s):
         """Oturumu bu pencereden çıkarır (kapatma ya da başka pencereye taşıma)."""
         self._finish_text_edit()
+        if self._present is not None and self._present.session is s:
+            self._present.close()
+        self._remember_position(s, save=True)
         idx = self.sessions.index(s)
         self._mru = [t for t in self._mru if t is not s]
         was_active = s is self.active_session
@@ -270,7 +273,9 @@ class TabsMixin:
             return
         if not self.ask_restore_session([os.path.basename(i["path"]) for i in items]):
             return
-        self.open_paths([i["path"] for i in items])
+        self.open_paths([i["path"] for i in items], then=lambda: self._finish_restore(items, active))
+
+    def _finish_restore(self, items, active):
         by_path = {os.path.normcase(os.path.abspath(t.path)): t for t in self.sessions}
         for i in items:
             t = by_path.get(os.path.normcase(os.path.abspath(i["path"])))

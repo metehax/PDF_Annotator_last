@@ -321,7 +321,7 @@ class Runner:
         self._done += 1
         try:
             if s.pdf is not None:
-                it = Item(s.title, s.pdf._annotated_copy(s.annotations, self.font_ctx), s.security, path=s.path,
+                it = Item(s.title, s.pdf._annotated_copy(s.annotations, self.font_ctx, real=True), s.security, path=s.path,
                           burned={} if s.rot else s.annotations, photo=s.path if s.pdf.is_image else "")
                 it.zoom = s.pdf.native_zoom
             elif s.photo:

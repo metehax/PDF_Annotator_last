@@ -16,7 +16,8 @@ Kodu PyMuPDF ile birlikte kaynağı kapalı bir üründe dağıtmak isteyen, PyM
 | pyHanko, pyhanko-certvalidator | MIT |
 | pdf2docx, python-docx, openpyxl, fontTools, truststore | MIT |
 | Pillow | MIT-CMU |
-| segno, lxml | BSD |
+| segno, lxml, olefile | BSD |
+| pillow-heif (HEIC/AVIF fotoğraflar) | Kaynağı BSD-3-Clause; hazır paketi GPL-2.0 (içinde libheif ve libde265 LGPL-3.0, x265 GPL-2.0) |
 | NumPy | BSD-3-Clause ve uyumlu izinli lisanslar |
 | OpenCV (opencv-python-headless), fire | Apache-2.0 |
 | cryptography | Apache-2.0 ya da BSD-3-Clause |

@@ -21,9 +21,11 @@ MODULES = [
     "ui.workflow", "mw_text", "mw_gallery", "mw_desk", "mw_flow", "mw_versions", "mw_tabs",
     "ui.batchdlg", "ui.desk", "ui.doctabs", "ui.flow", "ui.flowlib", "ui.folder", "ui.gallery", "ui.imgcompare",
     "ui.pagegrid", "ui.pickgrid", "ui.verdiffui",
+    "importers", "lightmodes", "reading", "speech", "pdfannots", "textsel", "outline", "notesummary", "foldersearch",
+    "mw_reader", "mw_marks", "mw_outline", "ui.reader", "ui.present", "ui.linkdlg", "ui.summary", "ui.foldersearch",
     # üçüncü taraf: dinamik içe aktarılanlar PyInstaller'da kolay eksik kalır
     "pymupdf", "pdf2docx", "pyhanko.sign", "pyhanko.pdf_utils.reader", "segno", "openpyxl", "cv2", "numpy", "PIL",
-    "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork",
+    "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork", "PySide6.QtTextToSpeech", "olefile", "pillow_heif", "docx",
 ]
 KURUMSAL_YOK = ("qrshare", "ui.share", "segno")          # kurumsal pakette BULUNMAMASI gerekenler
 if appinfo.KURUMSAL:
@@ -170,6 +172,34 @@ def run(argv):
         if not os.path.getsize(p):
             raise RuntimeError("tarama PDF boş")
     step("Tarama (OpenCV)", scan)
+
+    def formats():
+        import importers
+        import pymupdf as fitz
+        import zipfile
+        from PIL import Image
+        import pillow_heif
+        udf = os.path.join(tmp, "a.udf")
+        with zipfile.ZipFile(udf, "w") as z:
+            z.writestr("content.xml", '<?xml version="1.0" encoding="UTF-8"?><template format_id="1.8"><content><![CDATA[Deneme]]>'
+                       '</content><elements><paragraph><content startOffset="0" length="6"/></paragraph></elements></template>')
+        heic = os.path.join(tmp, "a.heic")
+        pillow_heif.register_heif_opener()
+        Image.new("RGB", (64, 48), "red").save(heic)
+        for p, word in ((udf, "Deneme"), (heic, "")):
+            with fitz.open("pdf", importers.convert(p).data) as d:
+                if d.page_count != 1 or word not in d[0].get_text():
+                    raise RuntimeError("çevrilemedi: " + os.path.basename(p))
+        return "UDF, HEIC"
+    step("dosya biçimleri", formats)
+
+    def voices():
+        from PySide6.QtTextToSpeech import QTextToSpeech
+        got = [e for e in QTextToSpeech.availableEngines() if e != "mock"]
+        if not got:
+            raise RuntimeError("sesli okuma eklentisi yok")
+        return ", ".join(got)
+    step("sesli okuma", voices)
 
     def window():
         import main_window

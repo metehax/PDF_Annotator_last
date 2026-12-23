@@ -17,6 +17,7 @@ from PySide6.QtCore import QRectF
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import ocr
+import textsel
 import workspace
 from ui.ocrdialog import _OcrTask
 
@@ -175,6 +176,8 @@ class TextCopyMixin:
         if not s:
             return
         page = s.current_page
+        drag = self.view.text_drag                       # yazının üzerinden sürüklendiyse (başlangıç, bitiş)
+        self.view.text_drag = None
         self.status.setText("Metin okunuyor…")
 
         def done(entry):
@@ -183,7 +186,8 @@ class TextCopyMixin:
                                     ocr.setup_message() if ocr.find_tessdata() is None
                                     else "Bu sayfadan metin okunamadı.")
                 return
-            text = words_to_text(entry["words"], rect)
+            words = textsel.flow_range(entry["words"], *drag) if drag else textsel.words_in(entry["words"], rect)
+            text = words_to_text(words)
             if not text.strip():
                 self.toasts.show("Seçilen alanda metin bulunamadı.", "info")
                 return
@@ -191,6 +195,7 @@ class TextCopyMixin:
             n = len(text.split())
             prev = " ".join(text.split())[:60]
             src = " (OCR)" if entry["source"] == "ocr" else ""
+            self._show_text_bar(s, page, words)
             self.toasts.show(f"{n} kelime kopyalandı{src}<br><span style='color:gray'>{prev}</span>", "success")
 
         self.ensure_words(s, page, then=done, user=True)

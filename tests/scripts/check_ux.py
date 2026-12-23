@@ -190,7 +190,7 @@ dosya = direct(menus["Dosya"])
 check(f"Belge menüsü doğrudan öğe ≤ 10 (önceden 21): {len(belge)}", len(belge) <= 10)
 check(f"Dosya menüsü doğrudan öğe ≤ 15 (önceden 20): {len(dosya)}", len(dosya) <= 15)
 check("Belge alt menüleri: Sayfa / Numara,üstbilgi,filigran / Dönüştür ve düzleştir / Güvenlik ve gizlilik",
-      [a.text() for a in belge if a.menu()] == ["Sayfa", "Numara, üstbilgi ve filigran", "Dönüştür ve düzleştir", "Güvenlik ve gizlilik"])
+      [a.text() for a in belge if a.menu()] == ["Sayfa", "Numara, üstbilgi ve filigran", "Dönüştür ve düzleştir", "Güvenlik ve gizlilik", "İçindekiler"])
 sub = {a.text(): a.menu() for a in belge if a.menu()}
 check("Sayfa ▸ sil/ekle/kopyala/döndür/kırp", {"Sayfayı sil", "Sayfayı kopyala", "Sonrasına boş sayfa ekle", "Saat yönünde döndür", "Saatin tersine döndür", "Sayfa kenarlarını kırp…"}
       <= {a.text() for a in sub["Sayfa"].actions()})
@@ -285,6 +285,7 @@ pump(300)
 warn = [l for l in w.findChildren(QLabel) if l.objectName() == "redactWarn"]
 check("sansür çubuğunda görünür uyarı metni (yalnız ⚠ ikonu değil)", warn and "altındaki metin silinir" in warn[0].text() and warn[0].isVisibleTo(w), str([x.text() for x in warn]))
 w._select_tool("select", w.btn_select)
+w.goto_page(0)                         # belge kaldığı sayfadan açılmış olabilir
 w.add_annotation(RedactionAnnotation(QRectF(66, 80, 220, 28), QColor("#000000"), label="GİZLİ"))
 w.goto_page(1)
 pump(200)

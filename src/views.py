@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import bisect
 import math
+import time
 from typing import Callable, Dict, List, Optional
 
+import pymupdf as fitz
 from PySide6.QtCore import (
     QAbstractAnimation, QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSizeF, Qt, QThreadPool, QTimer,
     QVariantAnimation, Signal,
@@ -37,11 +39,15 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QVBoxLayout,
 )
 
+import lightmodes
 from gizmo import SelectionGizmo
 from models import (
     Annotation, arrow_wing_points, BlurAnnotation, catmull_rom_to_beziers, HighlightAnnotation, ImageAnnotation,
-    InkAnnotation, LineAnnotation, NoteAnnotation, RedactionAnnotation, RedactItem, ShapeAnnotation, TextAnnotation, ToolState,
+    DASHES, InkAnnotation, LineAnnotation, LinkAnnotation, MeasureAnnotation, NoteAnnotation, RedactionAnnotation, RedactItem,
+    ShapeAnnotation,
+    TextAnnotation, ToolState, _MarkItem,
 )
+from textsel import flow_rects, link_text, nearest_word
 from ui.icons import icon
 
 
@@ -49,6 +55,7 @@ from ui.icons import icon
 # Ana çizim yüzeyi — sürekli kaydırmalı çok sayfalı görünüm
 # ---------------------------------------------------------------------------
 PAGE_GAP = 16.0                # sayfalar arası boşluk (pt)
+SPREAD_GAP = 3.0               # iki sayfalı görünümde yan yana sayfaların arası (pt)
 DOC_MARGIN = 24.0              # belge çevresindeki boşluk (pt)
 DOC_TAIL = 56.0                # son sayfanın altındaki ek pay: özellik çubuğu sayfanın sonunu örtmesin (pt)
 ZOOM_MIN, ZOOM_MAX = 0.1, 8.0
@@ -80,6 +87,7 @@ class PageItem(QGraphicsItem):
         self.search_items: List[QGraphicsItem] = []
         self.edit_items: List[QGraphicsItem] = []
         self.form_items: List[QGraphicsItem] = []
+        self.mark_items: List[QGraphicsItem] = []       # sesli okumada okunan cümle
 
     def page_rect(self) -> QRectF:
         return QRectF(0, 0, self.w, self.h)
@@ -183,6 +191,11 @@ class PDFView(QGraphicsView):
     formFieldClicked = Signal(int, QPointF)          # Seç aracıyla bir form alanına tıklandı
     formFieldRequested = Signal(int, QRectF)         # Form Alanı aracıyla kutu çizildi
     formFieldEditRequested = Signal(int, QPointF)    # Form Alanı aracıyla mevcut alana tıklandı
+    linkClicked = Signal(int, object)                # sayfa, bağlantı (PyMuPDF sözlüğü ya da LinkAnnotation)
+    linkMenuRequested = Signal(int, object, object)  # sayfa, bağlantı, ekran konumu
+    calibrateRequested = Signal(float)               # ölçek ayarı için çizilen uzunluk (pt)
+    linkRequested = Signal(QRectF)                   # bağlantı aracıyla kutu çizildi
+    readKey = Signal(str)                            # okuma modunda: "next" | "prev" (Boşluk / Shift+Boşluk)
 
     # Tüm konum sinyalleri (textRequested, numberRequested, …) SAYFA
     # koordinatlarıyla yayılır; hangi sayfa olduğu `current_page`'dir ve
@@ -215,9 +228,14 @@ class PDFView(QGraphicsView):
         self._sel_guard = False
 
         self._session = None
-        self._invert = False
+        self._invert = ""                 # okuma ışığı (lightmodes anahtarı; "" = beyaz kâğıt)
         self._pages: List[PageItem] = []
-        self._tops: List[float] = []
+        self._tops: List[float] = []      # satırların üst kenarı (tek sütunda satır = sayfa)
+        self._rows: List[List[int]] = []  # her satırdaki sayfalar (iki sayfalı görünümde 1–2 sayfa)
+        self._row_of: List[int] = []
+        self._columns, self._cover, self._paged = 1, False, False
+        self._turned_at = 0.0
+        self.reading = False              # okuma modu: Boşluk sayfayı ilerletir, düzenleme ipuçları gizli
         self._layout_sig = None
         self._current = 0
         self._hover_idx = -1
@@ -225,6 +243,11 @@ class PDFView(QGraphicsView):
         self.form_hit: Optional[Callable[[int, float, float], bool]] = None
         self._form_rects: Dict[int, list] = {}
         self._form_cursor = False
+        self._poly: list = []                    # alan ölçümü: tıklanan köşeler
+        self._link_press = None                  # basılan bağlantı: (sayfa, bağlantı, konum)
+        self._hl_words = None                    # sürüklemede izlenen kelimeler (None: henüz bakılmadı)
+        self._hl_free = False
+        self.text_drag = None                    # Metin seç: yazının üzerinden sürükleme (başlangıç, bitiş)
         self.setMouseTracking(True)
         self._programmatic_scroll = False
         self._zoom = 1.0
@@ -283,16 +306,17 @@ class PDFView(QGraphicsView):
     def _page_index(self) -> Optional[int]:      # eski API uyumluluğu
         return self._current if self._session is not None else None
 
-    def _ensure_document(self, session, invert: bool) -> bool:
+    def _ensure_document(self, session, invert) -> bool:
         """Belge veya sayfa yerleşimi değiştiyse sahneyi yeniden kurar.
         Yeniden kurulduysa True döner."""
+        invert = lightmodes.normalize(invert)
         if invert != self._invert:
             self._invert = invert
+            _MarkItem.multiply = not (invert and lightmodes.is_dark(invert))
             for p in self._pages:
-                p.paper = QColor("#1b1b1d") if invert else QColor("#ffffff")
-                p.drop_pixmap()
+                p.paper = QColor(lightmodes.mode(invert).paper)
                 p.update()
-            self._schedule_render(0)
+            self.drop_renders()
         sig = None if session is None else (id(session), session.pdf.layout_rev,
                                              session.pdf.page_count)
         if session is self._session and sig == self._layout_sig:
@@ -302,6 +326,7 @@ class PDFView(QGraphicsView):
         return True
 
     def _rebuild(self, session) -> None:
+        self.cancel_polygon()
         self.finish_text_edit()
         scene = self.scene_obj
         # scene.clear() seçili öğeleri silerken selectionChanged tetikler;
@@ -313,7 +338,7 @@ class PDFView(QGraphicsView):
         self.ann_item_map.clear()
         self.item_page_map.clear()
         self._pages = []
-        self._tops = []
+        self._tops, self._rows, self._row_of = [], [], []
         self._temp_item = None
         self._drawing = False
 
@@ -331,20 +356,13 @@ class PDFView(QGraphicsView):
 
         n = session.pdf.page_count
         sizes = [session.pdf.page_size(i) for i in range(n)]
-        max_w = max((w for w, _ in sizes), default=595.0)
-        y = DOC_MARGIN
         for i, (w, h) in enumerate(sizes):
             p = PageItem(i, w, h)
-            if self._invert:
-                p.paper = QColor("#1b1b1d")
-            p.setPos(-w / 2, y)
+            p.paper = QColor(lightmodes.mode(self._invert).paper)
             scene.addItem(p)
             self._pages.append(p)
-            self._tops.append(y)
-            y += h + PAGE_GAP
-        bottom = y - PAGE_GAP + DOC_MARGIN + DOC_TAIL
-        scene.setSceneRect(QRectF(-max_w / 2 - DOC_MARGIN, 0, max_w + 2 * DOC_MARGIN, bottom))
         self._current = max(0, min(self._current, n - 1))
+        self._place_pages()
         for i in range(n):
             self._populate_annotations(i)
         self._apply_search_state(center=False)
@@ -352,7 +370,138 @@ class PDFView(QGraphicsView):
         self._apply_form_overlay()
         self._schedule_render(0)
 
-    def show_page(self, session, index: Optional[int], invert: bool = False,
+    # -- sayfa düzeni: tek sütun / iki sayfa (kitap) / sayfa sayfa -----------------
+    def page_layout(self):
+        return self._columns, self._cover, self._paged
+
+    def set_page_layout(self, columns: int = 1, cover: bool = False, paged: bool = False) -> None:
+        """columns: yan yana sayfa sayısı (1–2); cover: ilk sayfa kapak (tek başına, sağda);
+        paged: sürekli kaydırma yerine her seferinde yalnız geçerli sayfa/çift görünür."""
+        new = (2 if columns == 2 else 1, bool(cover), bool(paged))
+        if new == self.page_layout():
+            return
+        self._columns, self._cover, self._paged = new
+        if self._pages:
+            self.scene_obj.clearSelection()
+            self._place_pages()
+            self.scroll_to_page(self._current)
+
+    def _place_pages(self) -> None:
+        n = len(self._pages)
+        if self._columns == 1:
+            rows = [[i] for i in range(n)]
+        else:
+            start = 1 if self._cover and n > 1 else 0
+            rows = ([[0]] if start else []) + [list(range(i, min(i + 2, n))) for i in range(start, n, 2)]
+        self._rows, self._tops = rows, []
+        self._row_of = [r for r, row in enumerate(rows) for _ in row]
+        y, left, right = DOC_MARGIN, 0.0, 0.0
+        for r, row in enumerate(rows):
+            pages = [self._pages[i] for i in row]
+            if self._columns == 1:
+                pages[0].setPos(-pages[0].w / 2, y)
+            else:
+                alone_right = len(row) == 1 and self._cover and r == 0       # kapak sağ sayfadadır
+                first = pages[0]
+                first.setPos(SPREAD_GAP / 2 if alone_right else -first.w - SPREAD_GAP / 2, y)
+                if len(pages) > 1:
+                    pages[1].setPos(SPREAD_GAP / 2, y)
+            self._tops.append(y)
+            left = min(left, *(p.x() for p in pages))
+            right = max(right, *(p.x() + p.w for p in pages))
+            y += max(p.h for p in pages) + PAGE_GAP
+        bottom = y - PAGE_GAP + DOC_MARGIN + DOC_TAIL
+        self._doc_rect = QRectF(left - DOC_MARGIN, 0, right - left + 2 * DOC_MARGIN, bottom)
+        self._show_row(self._row_of[self._current] if self._row_of else 0)
+
+    def _row_rect(self, row: int) -> QRectF:
+        """Satırın kapladığı alan; iki sayfalı düzende yalnız kalan sayfa da çift genişliğinde sayılır."""
+        r = QRectF()
+        for i in self._rows[row]:
+            r = r.united(self.page_rect_in_scene(i))
+        if self._columns == 2:
+            half = max(abs(r.left()), abs(r.right()))
+            r.setLeft(-half)
+            r.setRight(half)
+        return r
+
+    def _show_row(self, row: int) -> None:
+        """Sayfa sayfa görünümde yalnız bir satırı gösterir; sürekli görünümde hepsini."""
+        for p in self._pages:
+            on = not self._paged or self._row_of[p.index] == row
+            if p.isVisible() != on:
+                p.setVisible(on)
+        rect = self._doc_rect
+        if self._paged and self._rows:
+            m = DOC_MARGIN / 2
+            rect = self._row_rect(row).adjusted(-m, -m, m, m)
+        if self.scene_obj.sceneRect() != rect:
+            self.scene_obj.setSceneRect(rect)
+
+    def step_target(self, step: int) -> int:
+        """Bir ileri/geri gidince gösterilecek sayfa (iki sayfalı düzende çift çift)."""
+        if not self._rows:
+            return 0
+        row = max(0, min(self._row_of[self._current] + step, len(self._rows) - 1))
+        return self._rows[row][0]
+
+    def turn(self, step: int) -> bool:
+        """Sayfa sayfa görünümde sayfayı çevirir; uçtaysa False."""
+        target = self.step_target(step)
+        if not self._pages or self._row_of[target] == self._row_of[self._current]:
+            return False
+        self.scroll_to_page(target, emit=True)
+        if step < 0:                                  # geri dönünce önceki sayfanın sonu görünsün
+            self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
+        return True
+
+    def position_frac(self) -> float:
+        """Geçerli sayfanın ne kadarının görünümün üstünde kaldığı (0–1): "kaldığı yer" için."""
+        if not self._pages:
+            return 0.0
+        r = self.page_rect_in_scene(self._current)
+        top = self.mapToScene(QPoint(0, 0)).y()
+        return max(0.0, min(1.0, (top - r.top()) / max(1.0, r.height())))
+
+    def scroll_to_frac(self, index: int, frac: float) -> None:
+        self.scroll_to_page(index)
+        if frac > 0.01 and 0 <= index < len(self._pages):
+            r = self.page_rect_in_scene(index)
+            y = self.mapFromScene(QPointF(0, r.top() + frac * r.height())).y()
+            self._programmatic_scroll = True
+            try:
+                self.verticalScrollBar().setValue(self.verticalScrollBar().value() + y)
+            finally:
+                self._programmatic_scroll = False
+
+    def drop_renders(self) -> None:
+        """Sayfa görüntülerini atar (renk kipi değişti); yenileri hemen istenir."""
+        for p in self._pages:
+            p.drop_pixmap()
+        self._schedule_render(0)
+
+    def set_marks(self, page: int, rects) -> None:
+        """Sesli okunan cümlenin arkasını boyar; `rects` boşsa temizler."""
+        for p in self._pages:
+            for it in p.mark_items:
+                if it.scene() is not None:
+                    self.scene_obj.removeItem(it)
+            p.mark_items = []
+        if not (0 <= page < len(self._pages)):
+            return
+        c = QColor("#4fc7b8")
+        c.setAlphaF(0.32)
+        path = QPainterPath()
+        for r in rects:
+            path.addRoundedRect(QRectF(r).adjusted(-1.5, -1, 1.5, 1), 2.5, 2.5)
+        item = QGraphicsPathItem(path.simplified(), self._pages[page])
+        item.setPen(QPen(Qt.PenStyle.NoPen))
+        item.setBrush(QBrush(c))
+        item.setZValue(20)
+        item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._pages[page].mark_items.append(item)
+
+    def show_page(self, session, index: Optional[int], invert=False,
                   scroll: bool = True) -> None:
         """Belgeyi (gerekirse) kurar ve `index` sayfasına gider."""
         if session is not self._session:
@@ -388,7 +537,7 @@ class PDFView(QGraphicsView):
     def refresh_current_page(self) -> None:
         self.refresh_page(self._current)
 
-    def set_invert(self, invert: bool) -> None:
+    def set_invert(self, invert) -> None:
         self._ensure_document(self._session, invert)
 
     def set_canvas_color(self, color: QColor) -> None:
@@ -403,17 +552,26 @@ class PDFView(QGraphicsView):
         p = self._pages[index]
         return QRectF(p.pos(), QSizeF(p.w, p.h))
 
-    def _page_index_at_y(self, y: float) -> int:
-        if not self._tops:
-            return 0
+    def _row_at_y(self, y: float) -> int:
+        if self._paged and self._row_of:
+            return self._row_of[self._current]
         i = bisect.bisect_right(self._tops, y) - 1
         return max(0, min(i, len(self._tops) - 1))
+
+    def _page_index_at_y(self, y: float) -> int:
+        """Bu yükseklikteki satırın sayfası; satırda iki sayfa varsa geçerli olan, değilse soldaki."""
+        if not self._rows:
+            return 0
+        row = self._rows[self._row_at_y(y)]
+        return self._current if self._current in row else row[0]
 
     def _page_at(self, scene_pt: QPointF) -> Optional[PageItem]:
         if not self._pages:
             return None
-        p = self._pages[self._page_index_at_y(scene_pt.y())]
-        return p if self.page_rect_in_scene(p.index).contains(scene_pt) else None
+        for i in self._rows[self._row_at_y(scene_pt.y())]:
+            if self.page_rect_in_scene(i).contains(scene_pt):
+                return self._pages[i]
+        return None
 
     def _set_current(self, index: int, emit: bool = True) -> None:
         if index == self._current:
@@ -425,7 +583,7 @@ class PDFView(QGraphicsView):
 
     def _on_scrolled(self, _v=None) -> None:
         self._schedule_render()
-        if not self._pages or self._drawing or self._programmatic_scroll:
+        if not self._pages or self._drawing or self._programmatic_scroll or self._paged:
             return
         vr = self.viewport().rect()
         probe = self.mapToScene(QPoint(vr.center().x(), int(vr.height() * 0.4)))
@@ -441,7 +599,12 @@ class PDFView(QGraphicsView):
         if not (0 <= index < len(self._pages)):
             return
         self._scroll_anim.stop()
+        if self._paged:
+            if self._row_of[index] != self._row_of[self._current]:
+                self.scene_obj.clearSelection()
+            self._show_row(self._row_of[index])
         r = self.page_rect_in_scene(index)
+        row = self._row_rect(self._row_of[index])
         vr = self.viewport().rect()
         vbar, hbar = self.verticalScrollBar(), self.horizontalScrollBar()
         top_in_view = self.mapFromScene(r.topLeft()).y()
@@ -452,7 +615,7 @@ class PDFView(QGraphicsView):
             vbar.setValue(vbar.value() + top_in_view - 12)
         finally:
             self._programmatic_scroll = False
-        if r.width() * self._zoom <= vr.width():
+        if row.width() * self._zoom <= vr.width():
             centre_x = self.mapFromScene(QPointF(0, r.top())).x()
             hbar.setValue(hbar.value() + centre_x - vr.width() // 2)
         if emit:
@@ -477,7 +640,7 @@ class PDFView(QGraphicsView):
 
     def _visible_range(self):
         vis = self.mapToScene(self.viewport().rect()).boundingRect()
-        return self._page_index_at_y(vis.top()), self._page_index_at_y(vis.bottom())
+        return self._rows[self._row_at_y(vis.top())][0], self._rows[self._row_at_y(vis.bottom())][-1]
 
     def _update_visible_renders(self) -> None:
         if self._session is None or not self._pages:
@@ -486,7 +649,8 @@ class PDFView(QGraphicsView):
         n = len(self._pages)
         target = self._target_scale()
         order = [self._current] + [i for i in range(first, last + 1) if i != self._current]
-        order += [i for i in (last + 1, first - 1, last + 2) if 0 <= i < n]
+        order += [i for i in (last + 1, last + 2, first - 1, *((first - 2,) if self._columns == 2 else ()))
+                  if 0 <= i < n]
         for i in order:
             if 0 <= i < n:
                 self._ensure_rendered(self._pages[i], target)
@@ -565,7 +729,10 @@ class PDFView(QGraphicsView):
         if not self._pages:
             return
         p = self._pages[self._current if index is None else index]
-        widest = max(pg.w for pg in self._pages)
+        if self._paged or self._columns == 2:
+            widest = self._row_rect(self._row_of[p.index]).width()
+        else:
+            widest = max(pg.w for pg in self._pages)
         if p.w > 0:
             # kenar boşlukları dahil sahne genişliği görünüme sığsın (yatay çubuk çıkmasın)
             z = (self.viewport().width() - 24) / (max(p.w, widest) + 2 * DOC_MARGIN)
@@ -577,8 +744,9 @@ class PDFView(QGraphicsView):
             return
         p = self._pages[self._current if index is None else index]
         vr = self.viewport().rect()
+        r = self._row_rect(self._row_of[p.index])
         if p.w > 0 and p.h > 0:
-            self.set_zoom(min((vr.width() - 32) / p.w, (vr.height() - 32) / p.h))
+            self.set_zoom(min((vr.width() - 32) / r.width(), (vr.height() - 32) / r.height()))
             self.scroll_to_page(p.index)
 
     # =====================================================================
@@ -854,7 +1022,79 @@ class PDFView(QGraphicsView):
         if page is not None:
             self._set_current(page.index)
         item = self._ann_item_under(pos)
+        link = self._link_at(page, self._local(page, pt)) if page is not None and item is None else None
+        if link is not None:
+            self.linkMenuRequested.emit(page.index, link, self.mapToGlobal(pos))
+            return
         self.contextMenuRequested.emit(item, self.mapToGlobal(pos))
+
+    # -- alan ölçümü (köşe köşe) ------------------------------------------------
+    def _measure(self, pts, closed=False) -> MeasureAnnotation:
+        st = self.state
+        return MeasureAnnotation(pts, st.measure_color, st.measure_ratio, st.measure_unit, closed)
+
+    def _poly_click(self, page, pt: QPointF) -> None:
+        if self._poly and page.index != self._poly_page:
+            self.cancel_polygon()
+        near = 9 / max(0.05, self._zoom)
+        if len(self._poly) > 2 and math.hypot(pt.x() - self._poly[0][0], pt.y() - self._poly[0][1]) < near:
+            self.finish_polygon()
+            return
+        self._poly_page = page.index
+        self._poly.append((pt.x(), pt.y()))
+        self._poly_preview(pt)
+
+    def _poly_preview(self, pt: QPointF) -> None:
+        self._clear_temp()
+        pts = self._poly + [(pt.x(), pt.y())]
+        self._active_page = self._pages[self._poly_page]
+        self._add_temp(self._measure(pts, len(pts) > 2).create_item())
+
+    def finish_polygon(self) -> None:
+        pts = [p for i, p in enumerate(self._poly) if i == 0 or math.dist(p, self._poly[i - 1]) > 0.5]
+        page = self._poly_page if self._poly else -1
+        self.cancel_polygon()
+        if len(pts) > 2:
+            self._set_current(page)
+            self.annotationCreated.emit(self._measure(pts, True))
+
+    def cancel_polygon(self) -> bool:
+        """Yarım kalan alan çizimini bırakır; bir şey bırakıldıysa True."""
+        had, self._poly = bool(self._poly), []
+        if had:
+            self._clear_temp()
+        return had
+
+    # -- bağlantılar ve metin işaretleri --------------------------------------
+    def _link_at(self, page, pt: QPointF):
+        if page is None or self._session is None:
+            return None
+        for d in self._session.pdf.links(page.index):
+            if fitz.Rect(d["from"]).contains(fitz.Point(pt.x(), pt.y())):
+                return d
+        return None
+
+    def _mark_rects(self, page: PageItem, a: QPointF, b: QPointF, free: bool) -> List[QRectF]:
+        """Fosforlu kalemin izleyeceği kutular: yazının üzerinden geçiliyorsa a ile b arasındaki kelimeler
+        (satır başına bir kutu), değilse sabit kalınlıkta yatay bant."""
+        if self._hl_words is None:
+            self._hl_words = [] if free or not self.state.snap else self._session.pdf.words(page.index)
+            i = nearest_word(self._hl_words, a.x(), a.y(), 7.0)
+            if i is None:                                  # yazıdan uzakta başlandı
+                self._hl_words = []
+        if self._hl_words:
+            return flow_rects(self._hl_words, (a.x(), a.y()), (b.x(), b.y()))
+        y0, y1 = self._hl_fixed_y
+        x0, x1 = sorted((a.x(), b.x()))
+        return [QRectF(x0, y0, x1 - x0, y1 - y0)] if x1 - x0 > 2 else []
+
+    def _mark_from(self, rects: List[QRectF]) -> Optional[HighlightAnnotation]:
+        tool = self.state.tool
+        if not rects:
+            return None
+        hl = tool == "highlight"
+        return HighlightAnnotation(rects[0], self.state.hl_color if hl else self.state.mark_color,
+                                   self.state.hl_opacity if hl else 1.0, rects, tool)
 
     def _local(self, page: PageItem, scene_pt: QPointF) -> QPointF:
         lp = page.mapFromScene(scene_pt)
@@ -897,6 +1137,13 @@ class PDFView(QGraphicsView):
                 if self._form_at(page, lpt):
                     self.formFieldClicked.emit(page.index, lpt)
                     return
+                link = self._link_at(page, lpt)
+                self._link_press = (page.index, link, e.position()) if link is not None else None
+            elif e.button() == Qt.MouseButton.LeftButton and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                ann = self.ann_at(e.position().toPoint())
+                if isinstance(ann, LinkAnnotation) and page is not None:
+                    self.linkClicked.emit(page.index, ann)
+                    return
             super().mousePressEvent(e)
             return
         if page is None:
@@ -915,6 +1162,11 @@ class PDFView(QGraphicsView):
                     self.textEditRequested.emit(ann)
                 else:
                     self.textRequested.emit(pt)
+            return
+
+        if tool == "measure" and self.state.measure_kind == "area":
+            if e.button() == Qt.MouseButton.LeftButton:
+                self._poly_click(page, pt)
             return
 
         if tool == "number":
@@ -957,6 +1209,10 @@ class PDFView(QGraphicsView):
                                        self.state.pen_opacity))
             self._add_temp(item)
 
+        elif tool == "measure":
+            self._line_end = pt
+            self._add_temp(self._measure([(pt.x(), pt.y()), (pt.x(), pt.y())]).create_item())
+
         elif tool == "line":
             self._line_end = pt
             item = QGraphicsPathItem(QPainterPath())
@@ -966,10 +1222,14 @@ class PDFView(QGraphicsView):
 
         elif tool in ("rect", "oval"):
             item = QGraphicsEllipseItem() if tool == "oval" else QGraphicsRectItem()
-            fc = QColor(self.state.fill_color)
-            fc.setAlphaF(self.state.fill_opacity)
-            item.setBrush(QBrush(fc))
-            item.setPen(self._make_pen(self.state.stroke_color, self.state.pen_width, 1.0))
+            if self.state.fill_color is not None:
+                fc = QColor(self.state.fill_color)
+                fc.setAlphaF(self.state.fill_opacity)
+                item.setBrush(QBrush(fc))
+            pen = self._make_pen(self.state.stroke_color, self.state.pen_width, 1.0)
+            if self.state.shape_dash:
+                pen.setDashPattern(list(DASHES[self.state.shape_dash]))
+            item.setPen(pen if self.state.pen_width > 0 else QPen(Qt.PenStyle.NoPen))
             self._add_temp(item)
 
         elif tool == "redact":
@@ -983,7 +1243,14 @@ class PDFView(QGraphicsView):
             item.setPen(QPen(QColor("#0e8a7e"), 1.5, Qt.PenStyle.DashLine))
             self._add_temp(item)
 
-        elif tool in ("crop", "copytext"):
+        elif tool in ("crop", "copytext", "link"):
+            self._hl_words = None
+            self._hl_free = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self._hl_fixed_y = (pt.y(), pt.y())
+            if tool == "copytext":
+                self._mark_rects(page, pt, pt, self._hl_free)
+                if self._hl_words:
+                    return                       # yazının üzerinde başlandı: metin akışı seçilir
             item = QGraphicsRectItem()
             fc = QColor("#0e8a7e"); fc.setAlphaF(0.12)
             item.setBrush(QBrush(fc))
@@ -1004,15 +1271,11 @@ class PDFView(QGraphicsView):
             item.setPen(QPen(QColor("#2ec4b6"), 1.5, Qt.PenStyle.DashLine))
             self._add_temp(item)
 
-        elif tool == "highlight":
-            force_free = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-            self._hl_fixed_y = self._snap_band(page, pt, force_free)
-            item = QGraphicsRectItem()
-            c = QColor(self.state.hl_color)
-            c.setAlphaF(self.state.fill_opacity)
-            item.setBrush(QBrush(c))
-            item.setPen(QPen(Qt.PenStyle.NoPen))
-            self._add_temp(item)
+        elif tool in ("highlight", "underline", "strike"):
+            self._hl_free = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self._hl_fixed_y = self._snap_band(page, pt, self._hl_free)
+            self._hl_words = None
+            self._mark_rects(page, pt, pt, self._hl_free)
         else:
             self._drawing = False
 
@@ -1052,6 +1315,10 @@ class PDFView(QGraphicsView):
             self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - delta.y()))
             return
 
+        if self._poly:
+            p = self._pages[self._poly_page]
+            self._poly_preview(self._local(p, self.mapToScene(e.position().toPoint())))
+            return
         if not self._drawing or self._active_page is None:
             page = self._page_at(self.mapToScene(e.position().toPoint()))
             idx = page.index if page is not None else -1
@@ -1059,10 +1326,14 @@ class PDFView(QGraphicsView):
                 self._hover_idx = idx
                 self.hoveredPageChanged.emit(idx)
             if self.state.tool in ("select", "form") and not self._space_down:
-                over = page is not None and self._form_at(
-                    page, self._local(page, self.mapToScene(e.position().toPoint())))
-                if over != self._form_cursor:
+                lpt = self._local(page, self.mapToScene(e.position().toPoint())) if page is not None else None
+                over = page is not None and self._form_at(page, lpt)
+                if not over and page is not None and self.state.tool == "select" \
+                        and not self._ann_item_at(e.position().toPoint()):
+                    over = self._link_at(page, lpt) or False
+                if (over is not self._form_cursor) if isinstance(over, dict) else (over != self._form_cursor):
                     self._form_cursor = over
+                    self.viewport().setToolTip(link_text(over) if isinstance(over, dict) else "")
                     if over:
                         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
                     else:
@@ -1077,7 +1348,7 @@ class PDFView(QGraphicsView):
             self._ink_points.append((pt.x(), pt.y()))
             self._temp_item.setPath(self._ink_preview_path())
 
-        elif tool == "line":
+        elif tool in ("line", "measure"):
             end = pt
             if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 dx, dy = pt.x() - self._start.x(), pt.y() - self._start.y()
@@ -1088,6 +1359,10 @@ class PDFView(QGraphicsView):
                 end = QPointF(self._start.x() + dist * math.cos(snapped),
                               self._start.y() + dist * math.sin(snapped))
             self._line_end = end
+            if tool == "measure":
+                self._clear_temp()
+                self._add_temp(self._measure([(self._start.x(), self._start.y()), (end.x(), end.y())]).create_item())
+                return
             path = QPainterPath()
             path.moveTo(self._start)
             path.lineTo(end)
@@ -1098,13 +1373,24 @@ class PDFView(QGraphicsView):
                 path.moveTo(end); path.lineTo(*w2)
             self._temp_item.setPath(path)
 
-        elif tool in ("rect", "oval", "redact", "blur", "crop", "copytext", "image", "form"):
+        elif tool == "copytext" and self._hl_words:
+            self._clear_temp()
+            path = QPainterPath()
+            for r in self._mark_rects(self._active_page, self._start, pt, False):
+                path.addRect(r)
+            item = QGraphicsPathItem(path)
+            item.setBrush(QBrush(QColor(14, 138, 126, 70)))
+            item.setPen(QPen(Qt.PenStyle.NoPen))
+            self._add_temp(item)
+
+        elif tool in ("rect", "oval", "redact", "blur", "crop", "copytext", "image", "form", "link"):
             self._temp_item.setRect(QRectF(self._start, pt).normalized())
 
-        elif tool == "highlight":
-            y0, y1 = self._hl_fixed_y
-            x0, x1 = sorted((self._start.x(), pt.x()))
-            self._temp_item.setRect(QRectF(x0, y0, x1 - x0, y1 - y0))
+        elif tool in ("highlight", "underline", "strike"):
+            self._clear_temp()
+            mark = self._mark_from(self._mark_rects(self._active_page, self._start, pt, self._hl_free))
+            if mark is not None:
+                self._add_temp(mark.create_item())
 
     def mouseReleaseEvent(self, e):
         if self._panning and e.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.LeftButton):
@@ -1120,6 +1406,9 @@ class PDFView(QGraphicsView):
             super().mouseReleaseEvent(e)
             if self.state.tool == "select":
                 self.itemsMoved.emit()
+                press, self._link_press = self._link_press, None
+                if press is not None and (e.position() - press[2]).manhattanLength() < 5:
+                    self.linkClicked.emit(press[0], press[1])
             return
 
         self._drawing = False
@@ -1131,17 +1420,26 @@ class PDFView(QGraphicsView):
             if len(self._ink_points) >= 1:
                 ann = InkAnnotation(self._ink_points, self.state.stroke_color,
                                     self.state.pen_width, self.state.pen_opacity)
+        elif tool == "measure":
+            pts = [(self._start.x(), self._start.y()), (self._line_end.x(), self._line_end.y())]
+            if math.dist(*pts) > 2:
+                if self.state.calibrating:
+                    self._clear_temp()
+                    self.calibrateRequested.emit(math.dist(*pts))
+                    return
+                ann = self._measure(pts)
         elif tool == "line":
             end = self._line_end
             if math.hypot(end.x() - self._start.x(), end.y() - self._start.y()) > 2:
                 ann = LineAnnotation((self._start.x(), self._start.y()), (end.x(), end.y()),
                                      self.state.stroke_color, self.state.pen_width,
-                                     self.state.pen_opacity, self.state.line_arrow)
+                                     self.state.pen_opacity, self.state.line_arrow, self.state.line_both,
+                                     self.state.line_dash)
         elif tool in ("rect", "oval"):
             rect = QRectF(self._start, pt).normalized()
             if rect.width() > 2 and rect.height() > 2:
                 ann = ShapeAnnotation(rect, tool, self.state.fill_color, self.state.stroke_color,
-                                      self.state.pen_width, self.state.fill_opacity)
+                                      self.state.pen_width, self.state.fill_opacity, self.state.shape_dash)
         elif tool == "redact":
             rect = QRectF(self._start, pt).normalized()
             if rect.width() > 2 and rect.height() > 2:
@@ -1153,7 +1451,10 @@ class PDFView(QGraphicsView):
         elif tool == "copytext":
             rect = QRectF(self._start, pt).normalized()
             self._clear_temp()
-            if rect.width() > 2 and rect.height() > 2:
+            flow = bool(self._hl_words) and max(rect.width(), rect.height()) > 2
+            self.text_drag = ((self._start.x(), self._start.y()), (pt.x(), pt.y())) if flow else None
+            self._hl_words = None
+            if flow or (rect.width() > 2 and rect.height() > 2):
                 self.textRectRequested.emit(rect)
             self._ink_points = []
             self._hl_fixed_y = None
@@ -1181,12 +1482,16 @@ class PDFView(QGraphicsView):
             self._ink_points = []
             self._hl_fixed_y = None
             return
-        elif tool == "highlight":
-            y0, y1 = self._hl_fixed_y
-            x0, x1 = sorted((self._start.x(), pt.x()))
-            if x1 - x0 > 2:
-                ann = HighlightAnnotation(QRectF(x0, y0, x1 - x0, y1 - y0), self.state.hl_color,
-                                          self.state.fill_opacity)
+        elif tool == "link":
+            rect = QRectF(self._start, pt).normalized()
+            self._clear_temp()
+            if rect.width() > 4 and rect.height() > 4:
+                self.linkRequested.emit(rect)
+            return
+        elif tool in ("highlight", "underline", "strike"):
+            if (pt - self._start).manhattanLength() > 2:       # yalnız tıklama işaret koymaz
+                ann = self._mark_from(self._mark_rects(self._active_page, self._start, pt, self._hl_free))
+            self._hl_words = None
 
         self._clear_temp()
         self._ink_points = []
@@ -1198,6 +1503,9 @@ class PDFView(QGraphicsView):
     def mouseDoubleClickEvent(self, e):
         if self._on_editor(e.position().toPoint()):
             super().mouseDoubleClickEvent(e)
+            return
+        if self._poly:
+            self.finish_polygon()
             return
         if self.state.tool == "select" and e.button() == Qt.MouseButton.LeftButton:
             ann = self.ann_at(e.position().toPoint())
@@ -1217,7 +1525,8 @@ class PDFView(QGraphicsView):
 
     def _restore_tool_cursor(self):
         tool = self.state.tool
-        cursor = (Qt.CursorShape.IBeamCursor if tool in ("text", "edit", "number", "note")
+        cursor = (Qt.CursorShape.IBeamCursor if tool in ("text", "edit", "number", "note", "highlight", "underline",
+                                                         "strike")
                   else Qt.CursorShape.CrossCursor if tool != "select"
                   else Qt.CursorShape.ArrowCursor)
         self.viewport().setCursor(cursor)
@@ -1225,6 +1534,9 @@ class PDFView(QGraphicsView):
     def keyPressEvent(self, e):
         if self.scene_obj.focusItem() is None:
             key = e.key()
+            if self.reading and key == Qt.Key.Key_Space:
+                self.readKey.emit("prev" if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else "next")
+                return
             if key == Qt.Key.Key_Space and not e.isAutoRepeat() and not self._drawing:
                 self._space_down = True
                 self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
@@ -1238,8 +1550,7 @@ class PDFView(QGraphicsView):
                 self.scroll_to_page(len(self._pages) - 1, emit=True)
                 return
             if key in (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
-                step = int(self.viewport().height() * 0.9)
-                self._smooth_scroll_by(step if key == Qt.Key.Key_PageDown else -step)
+                self.page_scroll(1 if key == Qt.Key.Key_PageDown else -1)
                 return
         super().keyPressEvent(e)
 
@@ -1262,6 +1573,15 @@ class PDFView(QGraphicsView):
             self._space_down = False
             self._restore_tool_cursor()
         super().focusOutEvent(e)
+
+    def page_scroll(self, step: int) -> None:
+        """Bir ekran ilerler; sayfa sayfa görünümde sayfanın ucundaysa sayfayı çevirir."""
+        vbar = self.verticalScrollBar()
+        at_end = vbar.value() >= vbar.maximum() if step > 0 else vbar.value() <= vbar.minimum()
+        if self._paged and at_end:
+            self.turn(step)
+            return
+        self._smooth_scroll_by(int(self.viewport().height() * 0.9) * step)
 
     def _smooth_scroll_by(self, dy: int) -> None:
         vbar = self.verticalScrollBar()
@@ -1294,6 +1614,15 @@ class PDFView(QGraphicsView):
         if not e.pixelDelta().isNull() or mods & Qt.KeyboardModifier.ShiftModifier:
             super().wheelEvent(e)                   # trackpad / yatay kaydırma
             return
+        if self._paged:
+            vbar, dy = self.verticalScrollBar(), e.angleDelta().y()
+            if dy and (vbar.value() >= vbar.maximum() if dy < 0 else vbar.value() <= vbar.minimum()):
+                now = time.monotonic()
+                if now - self._turned_at > 0.22:            # hızlı tekerlek onlarca sayfa atlamasın
+                    self._turned_at = now
+                    self.turn(1 if dy < 0 else -1)
+                e.accept()
+                return
         self._smooth_scroll_by(int(-e.angleDelta().y() / 120 * 110))
         e.accept()
 

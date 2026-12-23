@@ -2,7 +2,7 @@
 # PyInstaller (onedir): pyinstaller --noconfirm pdfannotator.spec  →  dist\PDF Annotator\
 import os
 import sys
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo)
 
@@ -51,8 +51,11 @@ for _n in ("python3t.dll",):
     if os.path.exists(_p):
         binaries.append((_p, "."))
 
+binaries += collect_dynamic_libs("pillow_heif")          # HEIC: libheif ve bağlı DLL'ler
+
 hiddenimports = ["pdf2docx", "pyhanko", "openpyxl", "cv2", "pymupdf", "fitz", "numpy", "PIL",
-                 "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork"]
+                 "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork", "PySide6.QtTextToSpeech",
+                 "olefile", "pillow_heif", "docx"]
 for pkg in ("pyhanko", "pyhanko_certvalidator", "pdf2docx", "openpyxl", *(() if KURUMSAL else ("segno",))):
     hiddenimports += collect_submodules(pkg)
 # uygulama modülleri açıkça içe aktarılmayanlar (ör. selftest) de gelsin

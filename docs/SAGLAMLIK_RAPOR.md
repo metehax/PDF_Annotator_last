@@ -14,6 +14,7 @@ Günlükler: `<çalışma klasörü>\Gunlukler\pdfannotator.log` (dönen, ~1 MB 
 | 6 | Orta | Yakalanmamış hata günlüğe yazılmıyor, kullanıcı bilgilenmiyordu | Herhangi bir slotta hata | Düzeltildi (`crashguard.py`) |
 | 7 | Düşük | Filigran metni/resmi yazılamazsa sessizce atlanıyordu | Bozuk yazı tipi/resim ile filigran | Düzeltildi (atlanır ama günlüğe yazılır) |
 | 8 | Düşük | Çıkışta `os._exit` ile 0xC0000005 (test sürecinde) | Test betiği sonu | Test artefaktı: normal yorumlayıcı çıkışı temiz; robustness betiği normal çıkar |
+| 9 | Kritik | İçeriği resim olan `.pdf` uzantılı dosya açılınca program çöküyordu (yayımlanmadan yakalandı) | PNG'yi `.pdf` adıyla kaydet, aç | Düzeltildi (`PDFDocument` PDF olmayan içeriği açarken PDF'e çevirir; `pdfannots.take` ayrıca bakar) |
 
 Sorunsuz çıkanlar: boş/bozuk/yanlış uzantılı dosya, bozuk/0 baytlık resim, parolalı (yanlış/iptal/doğru), 320 sayfa, döndürülmüş+kırpılmış sayfa, Unicode ve >260 karakter yol, salt-okunur dosya, aynı dosyayı iki kez açma, açıkken silinen/bozulan dosya, belge yokken tüm menü eylemleri, boş seçimle sil/yapıştır, geri al/yinele sınırları, sayfa işleminden hemen sonra geri alma, hızlı sekme değiştirme, render/küçük resim/metin farkı/arka plan işi sürerken kapatma, kapanmış `PDFDocument` erişimi.
 

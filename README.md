@@ -11,7 +11,12 @@
 | | |
 |---|---|
 | **Tuval** | Açık belgeler kart olur: taşıyın, gruplayın, yan yana açın, birleştirin. Klasörü sürükleyin, klasör kartı olarak dursun. |
-| **Düzenleme** | Yazı ekleme ve var olan yazıyı değiştirme, çizim, vurgulama, damga, imza, yapışkan not, sayfa ekleme/silme/taşıma |
+| **Okuma modu** (F9) | Yalnız sayfa kalır. Gündüz, sepya, gece gibi ışık modları, süre ve sayfa sayacı, günlük hedef, okuma çizgisi, kendiliğinden kaydırma, sesli okuma; belge kaldığı yerden açılır |
+| **Düzenleme** | Yazı ekleme ve var olan yazıyı değiştirme, çizim, damga, imza, yapışkan not, tıklanabilir bağlantı, içindekiler, sayfa ekleme/silme/taşıma |
+| **Vurgu ve notlar** | Yazıyı izleyen vurgu, altı ve üstü çizili, açıklama. İşaretler PDF'e gerçek açıklama olarak yazılır; başka programların işaretleri de burada düzenlenir. Hepsinin özeti Word, PDF ya da metin olarak alınır |
+| **Ölçüm** | Planda uzunluk ve alan; ölçek seçilir ya da bilinen bir uzunluktan bulunur |
+| **Klasörde ara** (Ctrl+Shift+F) | Bir klasördeki bütün belgelerin içinde arar, istenirse taranmışları da okur |
+| **Başka biçimler** | UDF, e-posta (EML, MSG), e-kitap (EPUB, FB2, MOBI, CBZ), metin, HTML, HEIC fotoğraf. Word, Excel ve PowerPoint, bilgisayarda Office varsa onunla çevrilir; yoksa DOCX, XLSX ve PPTX sadeleştirilmiş düzenle açılır |
 | **Gizleme** | Karartma ve bulanıklaştırma: altındaki yazı kaydederken kalıcı silinir. Aynı yer başka PDF'lere de uygulanabilir. TC kimlik no, IBAN, telefon gibi kişisel verileri bulur. |
 | **Hazır akışlar** | Klasörü tuvale koyun, adımları kabloyla bağlayın, çalıştırın: döndür, damgala, numarala, sıkıştır, birleştir, klasöre kaydet. Özgün dosyalar değişmez. |
 | **Karşılaştırma** | İki sürüm arasında ne değişmiş: eklenen, silinen, değişen yazılar ve görüntüler; PDF ya da HTML rapor |

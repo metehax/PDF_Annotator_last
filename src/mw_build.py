@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 import appinfo
 import forms
+import lightmodes
 import workspace
 from models import RedactionAnnotation
 from mw_common import CANVAS_BOTTOM_INSET, TOOL_GROUPS, TOOL_KEYS, TOOL_NAMES, TOOLS
@@ -29,6 +30,7 @@ from ui.dragout import DragOutButton
 from ui.formui import FormsPanel
 from ui.icons import icon, logo_pixmap
 from ui.overlays import FloatingBar
+from ui.reader import mode_icon
 from ui.redactopts import RedactOptions
 from ui.sidepanel import SidePanel
 from ui.toast import StatusPill
@@ -44,8 +46,12 @@ class BuildMixin:
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(6)
-        h.addWidget(QLabel(label))
+        lbl = QLabel(label)
+        self._text_labels.append(lbl)
+        h.addWidget(lbl)
         s = QSlider(Qt.Orientation.Horizontal)
+        s.setToolTip(label)
+        s.setAccessibleName(label)
         s.setMinimum(lo); s.setMaximum(hi); s.setValue(val)
         s.setFixedWidth(96)
         self._prop_sliders.append(s)
@@ -179,6 +185,8 @@ class BuildMixin:
         A(m_exp, "image", "Resim olarak kaydet…", self.save_as_image)
         A(m_exp, "watermark", "Filigranlı PDF olarak kaydet…", self.save_pdf_with_watermark)
         m_exp.addSeparator()
+        A(m_exp, "clip", "E-posta eklerini kaydet…", self.save_attachments)
+        m_exp.addSeparator()
         A(m_exp, "image", "Bu sayfayı PNG", lambda: self.export_image_current("png"))
         A(m_exp, "image", "Bu sayfayı JPEG", lambda: self.export_image_current("jpg"))
         A(m_exp, "images", "Tüm sayfaları PNG (klasöre)", lambda: self.export_all_pages_images("png"))
@@ -235,6 +243,7 @@ class BuildMixin:
         A(m_edit, "list", "Hazır akışlar…", self.open_flows, needs_doc=False)
         m_edit.addSeparator()
         A(m_edit, "search", "Bul…", self._focus_search, "Ctrl+F")
+        A(m_edit, "folder_search", "Klasörde ara…", self.open_folder_search, "Ctrl+Shift+F", needs_doc=False)
         A(m_edit, "sliders", "Komut paleti…", self.open_palette, "Ctrl+K", needs_doc=False)
         A(m_edit, "settings", "Ayarlar…", self.open_preferences, "Ctrl+,", needs_doc=False)
 
@@ -243,6 +252,20 @@ class BuildMixin:
         A(m_view, "images", "Görsel masası (çok fotoğraf)…", lambda: self.open_gallery(), "Ctrl+Shift+G",
           needs_doc=False)
         A(m_view, "layers", "Sayfa masası (tüm sayfalar)", self.toggle_pagegrid, "Ctrl+Shift+P")
+        m_view.addSeparator()
+        A(m_view, "book", "Okuma modu", self.toggle_reader, "F9")
+        A(m_view, "present", "Sunum modu", self.open_presentation, "Shift+F5")
+        m_light = m_view.addMenu(icon("sun"), "Sayfa ışığı")
+        self._doc_controls.append(m_light.menuAction())
+        self._light_actions = {}
+        for m in lightmodes.MODES:
+            a = m_light.addAction(mode_icon(m.key), m.name, lambda k=m.key: self.set_light(k))
+            a.setCheckable(True)
+            a.setChecked(m.key == lightmodes.DEFAULT)
+            self._doc_controls.append(a)
+            self._light_actions[m.key] = a
+        m_light.addSeparator()
+        self.act_night = A(m_light, "contrast", "Gece modu", self.toggle_night_mode, checkable=True)
         m_view.addSeparator()
         m_tabs = m_view.addMenu(icon("list"), "Açık belgeler")
         A(m_tabs, "list", "Açık belgeler…", self.open_doc_list, "Ctrl+Shift+A", needs_doc=False)
@@ -264,7 +287,6 @@ class BuildMixin:
         A(m_view, "fit_page", "Tam ekran", self.toggle_fullscreen, "F11", needs_doc=False)
         A(m_view, "grid", "Kenar paneli", self._toggle_side_panel, "Ctrl+B", needs_doc=False)
         A(m_view, "comment", "Yorumlar paneli", self._show_comments_panel, "Ctrl+Shift+M")
-        self.act_night = A(m_view, "contrast", "Gece modu", self.toggle_night_mode, checkable=True)
         self.act_redact_final = A(m_view, "redact", "Sansürün nihai görünümü", self.set_redact_final_view, checkable=True,
                                   needs_doc=False)
         self.act_redact_final.blockSignals(True)
@@ -308,6 +330,12 @@ class BuildMixin:
         A(m_sec, "shield", "Güvenlik denetimi…", self.open_security_check)
         A(m_sec, "privacy", "Kişisel verileri bul ve karart (KVKK)…", self.open_kvkk, "Ctrl+Shift+K")
         m_doc.addSeparator()
+        m_toc = m_doc.addMenu(icon("bookmark"), "İçindekiler")
+        self._doc_controls.append(m_toc.menuAction())
+        A(m_toc, "bookmark", "Bu sayfaya yer imi ekle…", self.toc_add, "Ctrl+Shift+B")
+        A(m_toc, "indent", "İçindekileri düzenle", lambda: self.show_toc_panel())
+        A(m_toc, "text", "Başlıklardan içindekiler oluştur", self.toc_from_headings)
+        A(m_doc, "summary", "Not ve vurgu özeti…", self.open_summary, "Ctrl+Shift+E")
         A(m_doc, "info", "Belge bilgileri…", self.open_doc_info, "Ctrl+D")
         A(m_doc, "eye", "Erişilebilirlik denetimi…", self.open_a11y)
         A(m_doc, "workflow", "İş akışı şablonları…", self.open_workflow, "Ctrl+Shift+W", needs_doc=False)
@@ -477,6 +505,9 @@ class BuildMixin:
         self.doc_tabbar.setVisible(False)
         h.addSpacing(8)
 
+        self.btn_read = self.make_read_button()
+        h.addWidget(self.btn_read)
+        h.addSpacing(4)
         self.btn_export = QToolButton()
         self.btn_export.setObjectName("secondaryTb")
         self.btn_export.setToolTip("Sıkıştırarak, resim olarak ya da filigranlı kaydet")
@@ -506,7 +537,7 @@ class BuildMixin:
         self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_save.clicked.connect(self.save_document)
         h.addWidget(self.btn_save)
-        self._doc_controls += [self.btn_export, self.btn_save, self.btn_drag]
+        self._doc_controls += [self.btn_export, self.btn_save, self.btn_drag, self.btn_read]
         self.btn_theme_top = self._icon_button("moon", "Koyu temaya geç", self.toggle_theme)
         h.addWidget(self.btn_theme_top)
         return bar
@@ -539,7 +570,7 @@ class BuildMixin:
         self.toc_tree = QTreeWidget()
         self.toc_tree.setHeaderHidden(True)
         self.toc_tree.itemClicked.connect(self._on_toc_item_clicked)
-        side.add_page("toc", "list", "İçindekiler", self.toc_tree)
+        side.add_page("toc", "list", "İçindekiler", self._build_toc_page())
 
         search_widget = QWidget()
         search_widget.setObjectName("panelBody")
@@ -719,12 +750,23 @@ class BuildMixin:
                                     lambda: self.edit_text_annotation(self._sel_ann)),
             self.sel_bar.add_separator(),
         ]
+        self._mark_bar_widgets = [
+            self.sel_bar.add_button("comment", "Açıklama yaz", lambda: self.edit_mark_comment(self._sel_ann)),
+            self.sel_bar.add_separator(),
+        ]
+        self._link_bar_widgets = [
+            self.sel_bar.add_button("link", "Bağlantıya git (Ctrl+tık)", lambda: self.follow_link(0, self._sel_ann)),
+            self.sel_bar.add_button("edit_text", "Hedefi değiştir", lambda: self.edit_link(
+                self._sel_ann, self.view.page_of_annotation(self._sel_ann))),
+            self.sel_bar.add_separator(),
+        ]
         self.sel_bar.add_button("bring_front", "En öne getir", lambda: self._sel_zorder(True))
         self.sel_bar.add_button("send_back", "En arkaya gönder", lambda: self._sel_zorder(False))
         self.sel_bar.add_separator()
         self.sel_bar.add_button("trash", "Sil (Del)", self.delete_selected, role="danger")
         self.sel_bar.hide()
         self._sel_ann = None
+        self._build_text_bar()
 
         self.page_bar = FloatingBar(ws, "miniBar", margins=(4, 4, 4, 4))
         hp = lambda: self._hover_page  # noqa: E731
@@ -818,33 +860,38 @@ class BuildMixin:
         self._tool_pages["edit"] = idx; idx += 1
 
         self.prop_stack.addWidget(page(
-            self._color_row("Renk", "stroke_color"),
-            self._slider_row("Kalınlık", 1, 30, int(self.state.pen_width),
-                             lambda v: setattr(self.state, "pen_width", float(v))),
-            self._slider_row("Opaklık", 10, 100, int(self.state.pen_opacity * 100),
-                             lambda v: setattr(self.state, "pen_opacity", v / 100.0), "%"),
-            self._hint("Çizgi otomatik olarak yumuşatılır (Bézier)."),
+            self._mark_colors("Renk", "stroke_color"),
+            self._mark_slider("Kalınlık", 1, 30, "pen_width"),
+            self._mark_slider("Opaklık", 10, 100, "pen_opacity", True),
+            self._hint("Çizgi otomatik olarak yumuşatılır. Çizdikten sonra Seç aracıyla tıklarsanız rengini ve "
+                       "kalınlığını yine bu çubuktan değiştirebilirsiniz."),
         ))
         self._tool_pages["ink"] = idx; idx += 1
 
         self.prop_stack.addWidget(page(
-            self._color_row("Renk", "stroke_color"),
-            self._slider_row("Kalınlık", 1, 20, int(self.state.pen_width),
-                             lambda v: setattr(self.state, "pen_width", float(v))),
-            self._slider_row("Opaklık", 10, 100, int(self.state.pen_opacity * 100),
-                             lambda v: setattr(self.state, "pen_opacity", v / 100.0), "%"),
-            self._checkbox_row("Ok ucu", "line_arrow"),
+            self._mark_colors("Renk", "stroke_color"),
+            self._mark_slider("Kalınlık", 1, 20, "pen_width"),
+            self._line_ends_row(),
+            self._mark_combo("Desen", "line_dash", [("Düz", ""), ("Kesik", "dash"), ("Noktalı", "dot")]),
+            self._mark_slider("Opaklık", 10, 100, "pen_opacity", True),
             self._hint("Shift: 45° açı kilidi."),
         ))
         self._tool_pages["line"] = idx; idx += 1
 
+        self.prop_stack.addWidget(page(
+            *self._measure_rows(),
+            self._hint("Uzunluk: iki nokta arasında sürükleyin (Shift: 45° kilidi).\nAlan: köşelere tıklayın, çift tıklayarak "
+                       "ya da ilk köşeye tıklayarak bitirin; Esc vazgeçer.\nSonuç yalnız planın ölçeği doğru ayarlanmışsa "
+                       "gerçek değeri verir. Ölçek değişince belgedeki bütün ölçümler yenilenir."),
+        ))
+        self._tool_pages["measure"] = idx; idx += 1
+
         shape_page = page(
-            self._color_row("Dolgu", "fill_color"),
-            self._color_row("Kenar", "stroke_color"),
-            self._slider_row("Kenar Kal.", 0, 15, int(self.state.pen_width),
-                             lambda v: setattr(self.state, "pen_width", float(v))),
-            self._slider_row("Dolgu Opk.", 5, 100, int(self.state.fill_opacity * 100),
-                             lambda v: setattr(self.state, "fill_opacity", v / 100.0), "%"),
+            self._mark_colors("Dolgu", "fill_color", dots=False, allow_none=True),
+            self._mark_slider("Dolgu opaklığı", 5, 100, "fill_opacity", True),
+            self._mark_colors("Kenar", "stroke_color"),
+            self._mark_slider("Kalınlık", 0, 15, "pen_width"),
+            self._mark_combo("Desen", "shape_dash", [("Düz", ""), ("Kesik", "dash"), ("Noktalı", "dot")]),
             self._hint("Sadece görsel bir katmandır; altındaki metin "
                       "silinmez. Kalıcı gizleme için 'Gizle' aracını kullanın.", warn=True),
         )
@@ -854,17 +901,29 @@ class BuildMixin:
         idx += 1
 
         self.prop_stack.addWidget(page(
-            self._color_row("Renk", "hl_color"),
-            self._slider_row("Bant Kal.", 4, 40, int(self.state.hl_thickness),
-                             lambda v: setattr(self.state, "hl_thickness", float(v))),
-            self._slider_row("Opaklık", 10, 100, int(self.state.fill_opacity * 100),
-                             lambda v: setattr(self.state, "fill_opacity", v / 100.0), "%"),
-            self._checkbox_row("Satıra yapış", "snap"),
-            self._hint("Satır yoksa bant Bant-Kalınlığı ile yatay kilitlenir. "
-                      "Shift: yapışmayı geçici kapatır."),
-            self._hint("Bu da sadece görseldir; altındaki metin silinmez.", warn=True),
+            self._mark_colors("Renk", "hl_color"),
+            self._mark_slider("Opaklık", 10, 100, "hl_opacity", True),
+            *self._tool_only(
+                self._slider_row("Bant", 4, 40, int(self.state.hl_thickness),
+                                 lambda v: setattr(self.state, "hl_thickness", float(v))),
+                self._checkbox_row("Yazıyı izle", "snap", "Kapalıyken yazıya bakmadan düz bir bant çizer")),
+            self._hint("Yazının üzerinden sürükleyin: seçim kelime kelime ilerler, birden çok satıra yayılabilir.\n"
+                       "Yazı olmayan yerde Bant kalınlığında düz bir şerit çizilir. Shift: yazıyı izlemeyi geçici kapatır."),
+            self._hint("Bu yalnız bir işarettir; altındaki metin silinmez.", warn=True),
         ))
         self._tool_pages["highlight"] = idx; idx += 1
+
+        self.prop_stack.addWidget(page(
+            self._mark_colors("Renk", "mark_color"),
+            self._hint("Yazının üzerinden sürükleyin: seçtiğiniz kelimelerin altı ya da üstü çizilir. "
+                       "Seçim birden çok satıra yayılabilir."),
+        ))
+        self._tool_pages["underline"] = self._tool_pages["strike"] = idx; idx += 1
+
+        self.prop_stack.addWidget(page(
+            self._hint("Tıklanabilir olacak alanı çizin; sonra gidilecek sayfayı ya da adresi yazın."),
+        ))
+        self._tool_pages["link"] = idx; idx += 1
 
         self.redact_opts = RedactOptions(self, inline=True)
         self._text_labels += self.redact_opts.captions
@@ -942,7 +1001,7 @@ class BuildMixin:
             self._spin_row("İlk", start_spin),
             self._slider_row("Punto", 8, 60, int(self.state.number_size),
                              lambda v: setattr(self.state, "number_size", float(v))),
-            self._color_row("Renk", "number_color"),
+            self._mark_colors("Renk", "number_color", dots=False),
             self._checkbox_row("Farklı renkler", "number_multicolor", "Her numara kendi rengini alır"),
             self.lbl_next_number,
             reset_btn,
@@ -1032,7 +1091,7 @@ class BuildMixin:
         self._tool_pages["crop"] = idx; idx += 1
 
         self.prop_stack.addWidget(page(
-            self._color_row("Not rengi", "note_color"),
+            self._mark_colors("Not rengi", "note_color", dots=False),
             self._hint("Sayfada notun yerini tıklayın, metni yazın. Notu çift tıklayarak "
                       "düzenleyebilirsiniz. Tüm notlar sol şeritteki 'Yorumlar' panelinde "
                       "listelenir; yanıtlanır ve 'çözüldü' işaretlenir. PDF'e gerçek bir "
@@ -1079,10 +1138,13 @@ class BuildMixin:
             sc.activated.connect(lambda k=key: self._tool_shortcut(k))
         esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         esc.activated.connect(self._on_escape)
-        act("Right", lambda: self.goto_page(self.active_session.current_page + 1)
-            if self.active_session and not self._desk_on else None)
-        act("Left", lambda: self.goto_page(self.active_session.current_page - 1)
-            if self.active_session and not self._desk_on else None)
+        def step(d):
+            if self._reader_on:
+                self.reader_step(d)
+            elif self.active_session and not self._desk_on:
+                self.goto_page(self.active_session.current_page + d)
+        act("Right", lambda: step(1))
+        act("Left", lambda: step(-1))
         QShortcut(QKeySequence("Ctrl+G"), self.desk, self._desk_group, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     # =====================================================================
@@ -1092,7 +1154,8 @@ class BuildMixin:
         self.setStyleSheet(ui_theme.apply(QApplication.instance(), "dark" if self.dark_mode else "light"))
         t = ui_theme.current()
         for v in self._views():
-            v.set_canvas_color(QColor(t["canvas"]))
+            v.set_canvas_color(QColor(lightmodes.mode(self.night_mode).canvas if self._reader_on and v is self.view
+                                      else t["canvas"]))
         self._logo.setPixmap(logo_pixmap(28, self.devicePixelRatioF()))
         self.btn_theme_top.setIcon(icon("sun" if self.dark_mode else "moon"))
         self.btn_theme_top.setToolTip("Açık temaya geç" if self.dark_mode else "Koyu temaya geç")
@@ -1129,6 +1192,13 @@ class BuildMixin:
         on(v.noteEditRequested, self.edit_note)
         on(v.editTextRequested, self.on_edit_text_requested)
         on(v.cropRequested, self.on_crop_requested)
+        on(v.linkRequested, self.on_link_requested)
+        on(v.calibrateRequested, self.on_calibrate)
+        on(v.linkClicked, self.follow_link)
+        on(v.linkMenuRequested, self.show_link_menu)
+        v.pressed.connect(self._hide_text_bar)
+        v.zoomChanged.connect(lambda _z: self._hide_text_bar())
+        v.verticalScrollBar().valueChanged.connect(lambda _v: self._hide_text_bar())
         on(v.textRectRequested, self.on_text_rect_requested)
         on(v.imagePlaceRequested, self.on_image_place_requested)
         v.form_hit = lambda *a: v is self.view and self._form_hit(*a)

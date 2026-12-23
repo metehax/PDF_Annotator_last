@@ -107,6 +107,9 @@ emptyimg = os.path.join(tmp, "bos.png"); open(emptyimg, "wb").close()
 for nm, p in (("0 baytlık PDF", bad), ("bozuk PDF", junk), ("yanlış uzantılı metin", wrongext),
               ("resim içeriği .pdf uzantılı", png_as_pdf), ("bozuk PNG", badimg), ("0 baytlık PNG", emptyimg)):
     scenario(f"aç: {nm}", lambda p=p: w.open_paths([p]))
+    if p == png_as_pdf:
+        check("resim içerikli .pdf gerçek PDF'e çevrilir", w.sessions and w.sessions[-1].pdf.doc.is_pdf
+              and not w.sessions[-1].disk_current)
 close_all()
 check("hatalı dosyalardan sonra oturum kalmadı/tutarlı", all(s.pdf.page_count >= 0 for s in w.sessions))
 

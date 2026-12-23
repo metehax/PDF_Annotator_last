@@ -215,6 +215,7 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{
 QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{ border-color:{t['border_strong']}; }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus,
 QPlainTextEdit:focus, QTextEdit:focus {{ border-color:{t['accent']}; }}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{ background:transparent; border:none; padding:0 0 0 7px; }}
 QComboBox {{ padding-right:24px; }}
 QComboBox::drop-down {{ border:none; width:22px; }}
 QComboBox::down-arrow {{ image:url("{chevron}"); width:14px; height:14px; }}
@@ -258,6 +259,7 @@ QProgressBar::chunk {{ background:{t['accent']}; border-radius:4px; }}
 /* ---- listeler / ağaçlar ---------------------------------------------- */
 QListWidget, QTreeWidget, QListView, QTreeView {{ background:{t['surface']}; color:{t['text']};
     border:none; outline:none; }}
+QTreeWidget {{ selection-background-color:transparent; }}
 QListWidget::item, QTreeWidget::item {{ border-radius:6px; padding:5px 6px; }}
 QListWidget::item:hover, QTreeWidget::item:hover {{ background:{t['hover']}; }}
 QListWidget::item:selected, QTreeWidget::item:selected {{ background:{t['accent_soft']}; color:{t['text']}; }}
@@ -385,6 +387,8 @@ QToolButton#fmtBtn:checked {{ background:{t['accent_soft']}; border-color:{t['ac
 QToolButton#fmtBtn:disabled {{ color:{t['text_faint']}; }}
 QToolButton#swatchBtn::menu-indicator {{ image:none; }}
 QToolButton#swatchBtn {{ border:1px solid transparent; border-radius:6px; padding:2px; }}
+QToolButton#dotBtn {{ background:transparent; border:none; padding:0; border-radius:7px; }}
+QToolButton#dotBtn:hover {{ background:{t['hover']}; }}
 QToolButton#swatchBtn:hover {{ background:{t['hover']}; }}
 
 #capsule {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:18px; }}
@@ -400,6 +404,21 @@ QPushButton#segBtn:checked {{ background:{t['accent_soft']}; border-color:{t['ac
 #valueLbl {{ color:{t['text_muted']}; }}
 #propPage QLabel {{ color:{t['text_muted']}; }}
 #propPage QLabel#propTitle {{ color:{t['text']}; font-size:13px; font-weight:600; }}
+
+/* ---- okuma modu ---- */
+#readerBar {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:18px; }}
+#readerTitle {{ color:{t['text']}; font-weight:600; padding:0 8px; }}
+QToolButton#readBtn, QToolButton#clockBtn {{ color:{t['text']}; border:none; border-radius:11px; padding:0 9px 0 8px; }}
+QToolButton#readBtn:hover, QToolButton#clockBtn:hover, #readerBar QToolButton#barBtn:hover {{ background:{t['hover']}; }}
+QToolButton#readBtn:checked, QToolButton#clockBtn:checked, #readerBar QToolButton#barBtn:checked {{
+    background:{t['accent_soft']}; color:{t['accent_text']}; }}
+QToolButton#clockBtn {{ font-weight:600; min-width:74px; }}
+#popover {{ background:{t['surface']}; border:1px solid {t['border']}; border-radius:16px; }}
+#popover QLabel {{ color:{t['text_muted']}; }}
+#popover QLabel#popTitle {{ color:{t['text']}; font-size:14px; font-weight:600; }}
+#popover QLabel#popSection {{ color:{t['text']}; font-weight:600; padding-top:4px; }}
+#speakerPanel {{ background:{t['bg']}; }}
+QLabel#bigClock {{ color:{t['text']}; font-size:30px; font-weight:700; }}
 
 #welcome, #welcomeBody {{ background:transparent; }}
 #gallery {{ background:{t['bg']}; }}

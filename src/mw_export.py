@@ -19,6 +19,8 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QFileDialog, QIn
 
 from models import RedactionAnnotation
 
+import importers
+import pdfops
 from pdf_engine import (
     IMAGE_EXTS, is_image_path, save_project_json, load_project_json,
 )
@@ -80,6 +82,30 @@ class ExportMixin:
         except OSError:
             return False
 
+    @staticmethod
+    def _foreign_source(s) -> bool:
+        """Belgenin dosyası PDF değil (çevrilerek açıldı): üzerine PDF yazılırsa özgün dosya bozulur."""
+        return not s.pdf.is_image and (importers.is_import_path(s.path) or is_image_path(s.path))
+
+    def save_attachments(self, s=None):
+        """Açık e-postanın eklerini seçilen klasöre yazar (var olan dosyaların üzerine yazmaz)."""
+        s = s if s in self.sessions else self.active_session
+        files = s.pdf.imported.attachments if s is not None and s.pdf.imported is not None else []
+        if not files:
+            self.toasts.show("Bu belgede e-posta eki yok.", "info")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Ekler hangi klasöre kaydedilsin?", os.path.dirname(s.path))
+        if not folder:
+            return
+        try:
+            for name, data in files:
+                with open(pdfops.unique_path(os.path.join(folder, name)), "xb") as f:
+                    f.write(data)
+        except OSError as ex:
+            QMessageBox.critical(self, "Hata", f"Ekler kaydedilemedi:\n{ex}")
+            return
+        self._toast_saved(f"{len(files)} ek kaydedildi", folder, folder=True)
+
     def save_in_place(self, s, auto=False) -> bool:
         """Belgeyi bulunduğu dosyanın üzerine yazar (işaretler ve geri alma geçmişi bellekte kalır)."""
         if s.pdf.is_image:
@@ -88,6 +114,13 @@ class ExportMixin:
             if s is not self.active_session:
                 self.switch_session(self.sessions.index(s))
             self.save_as_image()
+            return not self._is_dirty(s)
+        if self._foreign_source(s):                        # Word, UDF, e-posta…: PDF olarak yeni dosyaya
+            if auto:
+                return False
+            if s is not self.active_session:
+                self.switch_session(self.sessions.index(s))
+            self.save_pdf_as()
             return not self._is_dirty(s)
         if not auto and not self._confirm_redactions(s, overwrite=True):
             return False
@@ -118,7 +151,7 @@ class ExportMixin:
                 QMessageBox.critical(self, "Hata", f"Kaydedilemedi (dosya başka yerde açık olabilir; "
                                                    f"'Farklı kaydet' deneyin):\n{ex}")
             return False
-        self._mark_saved(s)
+        self._mark_saved(s, own_file=True)
         self._drop_draft(s)
         if auto:
             self.status.setText(f"Otomatik kaydedildi: {s.title}")
@@ -167,20 +200,22 @@ class ExportMixin:
             if s.pdf.is_image:
                 skipped.append(s.title)
                 continue
-            if mode == "over":
+            if mode == "over" and not self._foreign_source(s):
                 if self.save_in_place(s):
                     done += 1
                 continue
             base = os.path.splitext(s.title)[0]
             out_dir = folder if mode == "dir" else os.path.dirname(s.path)
-            out = os.path.join(out_dir, base + "_isaretli.pdf")
+            out = os.path.join(out_dir, base + (".pdf" if self._foreign_source(s) else "_isaretli.pdf"))
             k = 2
             while os.path.exists(out):
                 out = os.path.join(out_dir, f"{base}_isaretli{k}.pdf")
                 k += 1
             try:
                 s.pdf.export_pdf(out, s.annotations, self.font_ctx, security=getattr(s, "security", None))
-                self._mark_saved(s)
+                self._mark_saved(s, own_file=self._foreign_source(s))
+                if self._foreign_source(s):
+                    self._rebind(s, out)
                 done += 1
             except Exception as ex:
                 QMessageBox.critical(self, "Hata", f"{s.title} kaydedilemedi:\n{ex}")
@@ -197,7 +232,7 @@ class ExportMixin:
             return
         if not self._confirm_redactions(s):
             return
-        default = os.path.splitext(s.path)[0] + ("_kopya.pdf" if not s.pdf.is_image else ".pdf")
+        default = os.path.splitext(s.path)[0] + (".pdf" if s.pdf.is_image or self._foreign_source(s) else "_kopya.pdf")
         path, _ = QFileDialog.getSaveFileName(self, "Farklı Kaydet", default, "PDF (*.pdf)")
         if not path:
             return
@@ -208,13 +243,16 @@ class ExportMixin:
         except Exception as ex:
             QMessageBox.critical(self, "Hata", f"Kaydedilemedi:\n{ex}")
             return
-        self._mark_saved(s)
+        self._mark_saved(s, own_file=True)
         self._drop_draft(s)
-        s.path = path
-        s.title = os.path.basename(path)
-        s.pdf.path = path
-        self.refresh_doc_tabs()
+        self._rebind(s, path)
         self._toast_saved("Kaydedildi", path)
+
+    def _rebind(self, s, path):
+        """Belge artık bu dosyadır (sekme adı ve yolu değişir)."""
+        s.path = s.pdf.path = path
+        s.title = os.path.basename(path)
+        self.refresh_doc_tabs()
 
     def save_as_image(self):
         s = self.active_session
@@ -292,7 +330,7 @@ class ExportMixin:
             return
         if not self._confirm_redactions(s):
             return
-        default = os.path.splitext(s.path)[0] + "_isaretli.pdf"
+        default = os.path.splitext(s.path)[0] + (".pdf" if self._foreign_source(s) else "_isaretli.pdf")
         path, _ = QFileDialog.getSaveFileName(self, "Kopya Olarak Kaydet (özgün dosya değişmez)", default, "PDF (*.pdf)")
         if not path:
             return
@@ -391,7 +429,7 @@ class ExportMixin:
             return
         base = os.path.splitext(os.path.basename(s.path))[0]
         try:
-            annotated = s.pdf._annotated_copy(s.annotations, self.font_ctx)
+            annotated = s.pdf._annotated_copy(s.annotations, self.font_ctx, real=True)
             for i in range(annotated.page_count):
                 single = fitz.open()
                 single.insert_pdf(annotated, from_page=i, to_page=i)
@@ -420,7 +458,7 @@ class ExportMixin:
         if not out_path:
             return
         try:
-            annotated = s.pdf._annotated_copy(s.annotations, self.font_ctx)
+            annotated = s.pdf._annotated_copy(s.annotations, self.font_ctx, real=True)
             part = fitz.open()
             part.insert_pdf(annotated, from_page=start - 1, to_page=end - 1)
             part.save(out_path)

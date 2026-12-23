@@ -29,12 +29,16 @@ import threading
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import pymupdf as fitz
 
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, Signal
 from PySide6.QtGui import QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
+import importers
+import lightmodes
+import pdfannots
 from models import (
     Annotation, BlurAnnotation, RedactionAnnotation, UPRIGHT, WatermarkConfig, qcolor_to_fitz,
     upright_page,
@@ -218,8 +222,9 @@ class PageRenderTask(QRunnable):
     """
 
     def __init__(self, pdf: "PDFDocument", index: int, invert: bool = False,
-                 scale: float = RENDER_SCALE):
+                 scale: float = RENDER_SCALE, marks: bool = False):
         super().__init__()
+        self.marks = marks                       # küçük resim: işaretler de çizilsin
         self.pdf = pdf
         self.index = index
         self.invert = invert
@@ -229,7 +234,8 @@ class PageRenderTask(QRunnable):
 
     def run(self):
         try:
-            img = self.pdf.render_qimage_sync(self.index, self.invert, self.scale)
+            img = (self.pdf.thumb_image(self.index, self.scale) if self.marks
+                   else self.pdf.render_qimage_sync(self.index, self.invert, self.scale))
             self.signals.finished.emit(self.index, img)
         except Exception as ex:  # pragma: no cover - savunmacı
             self.signals.failed.emit(self.index, str(ex))
@@ -264,6 +270,11 @@ class SearchTask(QRunnable):
 
 def is_image_path(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in IMAGE_EXTS
+
+
+def is_openable(path: str) -> bool:
+    """PDF, resim ya da PDF'e çevrilerek açılan bir belge mi (Word, UDF, e-posta, e-kitap…)?"""
+    return path.lower().endswith(".pdf") or is_image_path(path) or importers.is_import_path(path)
 
 
 def image_to_pdf_document(path: str) -> Tuple["fitz.Document", float]:
@@ -308,8 +319,10 @@ class PasswordRequired(Exception):
 # ---------------------------------------------------------------------------
 # PDF belgesi sarmalayıcı
 # ---------------------------------------------------------------------------
-def burn_annotations(tmp: "fitz.Document", annotations_by_page: Dict[int, List[Annotation]], font_ctx) -> None:
-    """İşaretleri verilen belgeye (çalışma kopyası) kalıcı olarak işler."""
+def burn_annotations(tmp: "fitz.Document", annotations_by_page: Dict[int, List[Annotation]], font_ctx,
+                     real: bool = False) -> None:
+    """İşaretleri verilen belgeye (çalışma kopyası) kalıcı olarak işler. `real`: vurgu, çizgi, şekil, kalem ve notlar
+    içeriğe gömülmez, başka programlarda da düzenlenebilen PDF açıklaması olarak yazılır (`pdfannots`)."""
     for pidx, anns in annotations_by_page.items():
         if not anns:
             continue
@@ -334,21 +347,36 @@ def burn_annotations(tmp: "fitz.Document", annotations_by_page: Dict[int, List[A
                 page.apply_redactions()
                 for b in blurs:
                     b.apply_to_page(page, font_ctx, pl)
-            for a in others:
-                a.apply_to_page(page, font_ctx, pl)
+            keep = pdfannots.real_ones(others) if real else [False] * len(others)
+            for a, k in zip(others, keep):
+                if not k:
+                    a.apply_to_page(page, font_ctx, pl)
+            for a, k in zip(others, keep):               # açıklamalar içeriğin üstünde çizilir: en son
+                if k:
+                    pdfannots.write(page, pl, a)
 
 
 class PDFDocument:
     """PyMuPDF belgesini sarar: render (LRU önbellekli + asenkron), metin
     çıkarımı / arama / içindekiler, dışa aktarım ve sayfa yönetimi."""
+    real_annots = True             # dışa aktarımda işaretler gerçek PDF açıklaması olsun (Tercihler)
+    font_ctx = None                # küçük resimlerdeki yazı işaretleri için (ana pencere verir)
+    marks_of = None                # sayfa -> işaret listesi (oturum verir)
+    converted = False              # diskteki dosya PDF değildi, açarken çevrildi
+    keep_photos = True             # koyu okuma kiplerinde fotoğraflar ters çevrilmesin (tüm belgeler için ortak)
 
     def __init__(self, path: str, password: Optional[str] = None):
         self.path = path
         self.is_image = is_image_path(path)
         # Resim kaynaklı belgelerde orijinal piksel boyutuna dönüş çarpanı
         self.native_zoom = 1.0
+        self.imported: Optional[importers.Imported] = None      # başka biçimden çevrildiyse notları ve ekleri
         if self.is_image:
             self.doc, self.native_zoom = image_to_pdf_document(path)
+        elif importers.is_import_path(path):
+            self.imported = importers.convert(path)
+            self.doc = fitz.open(stream=self.imported.data, filetype="pdf")
+            self.imported.data = b""
         else:
             # Bellekten aç: dosya kilitlenmez, böylece "Kaydet" özgün dosyanın üzerine yazabilir
             data = None
@@ -361,6 +389,11 @@ class PDFDocument:
                 self.doc = fitz.open(stream=data, filetype="pdf")
             else:
                 self.doc = fitz.open(path)         # uzantısı yanıltıcı / bozuk dosya: biçimi MuPDF belirlesin
+                if not self.doc.is_pdf and not self.doc.needs_pass and self.doc.page_count:
+                    # .pdf adlı resim vb.: gerçek PDF'e çevrilir; yoksa PDF'e özgü çağrılar programı çökertir
+                    raw, self.doc = self.doc, fitz.open("pdf", self.doc.convert_to_pdf())
+                    raw.close()
+                    self.converted = True
         # Parolalı belge: doğru parolayla açılır; bellekteki kopya şifresiz yazılır
         self.was_encrypted = bool(getattr(self.doc, "is_encrypted", False) or self.doc.needs_pass)
         if self.doc.needs_pass:
@@ -374,6 +407,7 @@ class PDFDocument:
         self._pix_cache = LRUCache(LRU_CACHE_SIZE)
         self._thumb_cache = LRUCache(64)
         self._lines_cache: Dict[int, list] = {}
+        self._photo_cache: Dict[Tuple[int, int], list] = {}
         # Metin düzenleme aracı: (sayfa, force_ocr) -> ocr.extract_items sonucu
         self.edit_cache: Dict[Tuple[int, bool], Dict] = {}
         # Görünümün neyi yeniden çizmesi gerektiğini anlaması için sayaçlar:
@@ -406,6 +440,7 @@ class PDFDocument:
         self._pix_cache.clear()
         self._thumb_cache.clear()
         self._lines_cache.clear()
+        self._photo_cache.clear()
         self.edit_cache.clear()
         self.__dict__.setdefault("words_cache", {}).clear()
         self.layout_rev += 1
@@ -422,20 +457,34 @@ class PDFDocument:
         self._page_rev[index] = self._page_rev.get(index, 0) + 1
 
     # -- render ---------------------------------------------------------
-    def render_qimage_sync(self, index: int, invert: bool = False,
+    def render_qimage_sync(self, index: int, invert=False,
                            scale: float = RENDER_SCALE) -> QImage:
         """Senkron, saf render — herhangi bir iş parçacığından çağrılabilir
-        (kilit ile korunur). UI'de doğrudan kullanmak yerine PageRenderTask
+        (kilit ile korunur). `invert`: okuma ışığı anahtarı (`lightmodes`; True = gece). UI'de doğrudan kullanmak yerine PageRenderTask
         üzerinden arka planda çağırın."""
         with self.lock:
             page = self.doc[index]
             scale = clamp_scale(page.rect, scale)
             pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
-            if invert:
-                pix.invert_irect()
-            img = QImage(pix.samples, pix.width, pix.height, pix.stride,
-                         QImage.Format.Format_RGB888).copy()
-            return img
+            light = lightmodes.normalize(invert)
+            keep = self._photo_boxes(index, page) if light and lightmodes.is_dark(light) and self.keep_photos else ()
+        if not light:
+            return QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
+        # boyama kilidin dışında: büyük sayfada öbür render'ları bekletmesin
+        rgb = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width * 3]
+        out = lightmodes.recolor(rgb.reshape(pix.height, pix.width, 3), light,
+                                 [tuple(int(round(v * scale)) for v in b) for b in keep])
+        return QImage(out.tobytes(), pix.width, pix.height, pix.width * 3, QImage.Format.Format_RGB888).copy()
+
+    def _photo_boxes(self, index: int, page) -> list:
+        """Koyu okuma kiplerinde korunacak fotoğraflar (sayfa değişince yenilenir). Kilit altında çağrılır."""
+        key = (index, self.page_rev(index))
+        if key not in self._photo_cache:
+            try:
+                self._photo_cache[key] = lightmodes.photo_boxes(page)
+            except Exception:                    # okunamayan resim bilgisi sayfanın çizilmesini engellemesin
+                self._photo_cache[key] = []
+        return self._photo_cache[key]
 
     def get_cached_pixmap(self, index: int) -> Optional[QPixmap]:
         return self._pix_cache.get(index)
@@ -456,12 +505,12 @@ class PDFDocument:
         return pm
 
     def make_render_task(self, index: int, invert: bool = False,
-                         scale: float = RENDER_SCALE) -> PageRenderTask:
+                         scale: float = RENDER_SCALE, marks: bool = False) -> PageRenderTask:
         """Bir arka plan render görevi oluşturur (henüz başlatılmaz).
         Çağıran taraf, race durumunu önlemek için sinyalleri bağladıktan
         SONRA `QThreadPool.globalInstance().start(task)` ile başlatmalıdır.
         """
-        return PageRenderTask(self, index, invert, scale)
+        return PageRenderTask(self, index, invert, scale, marks)
 
     def thumbnail(self, index: int, scale: float = 0.2) -> QPixmap:
         cached = self._thumb_cache.get(index)
@@ -491,6 +540,27 @@ class PDFDocument:
                         rects.append(fitz.Rect(line["bbox"]) * page.rotation_matrix)     # görünen koordinat
             self._lines_cache[index] = rects
         return self._lines_cache[index]
+
+    def words(self, index: int) -> list:
+        """Sayfanın kelimeleri, görünen koordinatta: (x0, y0, x1, y1, metin, blok, satır, sıra). Taranmış sayfada
+        arka planda OCR yapıldıysa onun kelimeleri; yapılmadıysa boş."""
+        entry = self.__dict__.setdefault("words_cache", {}).get(index)
+        if entry:
+            return entry["words"]
+        cache = self.__dict__.setdefault("_native_words", {})
+        key = (index, self.page_rev(index), self.layout_rev)
+        if key not in cache:
+            with self.lock:
+                page = self.doc[index]
+                m = page.rotation_matrix
+                out = []
+                for w in page.get_text("words"):
+                    r = fitz.Rect(w[:4]) * m
+                    out.append((r.x0, r.y0, r.x1, r.y1, *w[4:]))
+            if len(cache) > 60:
+                cache.clear()
+            cache[key] = out
+        return cache[key]
 
     @staticmethod
     def _search(page, query: str) -> List["fitz.Rect"]:
@@ -696,18 +766,50 @@ class PDFDocument:
             pass
 
     # -- dışa aktarım -------------------------------------------------------
-    def _annotated_copy(self, annotations_by_page: Dict[int, List[Annotation]], font_ctx) -> "fitz.Document":
+    def _annotated_copy(self, annotations_by_page: Dict[int, List[Annotation]], font_ctx,
+                        real: bool = False) -> "fitz.Document":
         with self.lock:
             tmp = fitz.open("pdf", self.doc.write())
-        burn_annotations(tmp, annotations_by_page, font_ctx)
+        burn_annotations(tmp, annotations_by_page, font_ctx, real and self.real_annots)
         return tmp
+
+    def links(self, index: int) -> list:
+        """Sayfadaki tıklanabilir bağlantılar: PyMuPDF sözlükleri, kutular ("from") görünen sayfa koordinatında."""
+        key = (index, self.page_rev(index), self.layout_rev)
+        cache = self.__dict__.setdefault("_links_cache", {})
+        if key not in cache:
+            with self.lock:
+                try:
+                    found = self.doc[index].get_links()
+                except Exception:                # bozuk bağlantı sayfayı kullanılmaz yapmasın
+                    found = []
+            if len(cache) > 200:
+                cache.clear()
+            cache[key] = found
+        return cache[key]
+
+    def thumb_image(self, index: int, scale: float, skip: tuple = ()) -> QImage:
+        """Küçük resim: sayfa + üzerindeki işaretler (`skip` türleri çizilmez). Her iş parçacığından çağrılabilir."""
+        anns = [a for a in list(self.marks_of(index)) if not isinstance(a, skip)] if self.marks_of else []
+        if anns:
+            try:
+                with self.lock:
+                    one = fitz.open()
+                    one.insert_pdf(self.doc, from_page=index, to_page=index)
+                    burn_annotations(one, {0: anns}, self.font_ctx)
+                    pix = one[0].get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                    one.close()
+                return QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
+            except Exception:                    # işaretler çizilemezse sayfanın kendisi gösterilsin
+                pass
+        return self.render_qimage_sync(index, scale=scale)
 
     def export_pdf(self, out_path: str, annotations_by_page, font_ctx,
                     watermark: Optional[WatermarkConfig] = None, security=None,
                     compress: Optional[str] = None, headfoot=None, source_name: str = "") -> None:
         """security: docsec.SecurityOptions (parola/izinler), compress: docsec seviye anahtarı,
         headfoot: headfoot.HeadFootConfig (sayfa numarası / üstbilgi / altbilgi / Bates)."""
-        tmp = self._annotated_copy(annotations_by_page, font_ctx)
+        tmp = self._annotated_copy(annotations_by_page, font_ctx, real=True)
         if headfoot is not None:
             from headfoot import apply_header_footer
             apply_header_footer(tmp, headfoot, font_ctx, source_name)

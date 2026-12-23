@@ -170,7 +170,7 @@ class SignMixin:
             return
         # Değişiklik yoksa özgün dosya artımlı imzalanır (önceki imzalar korunur)
         pristine = (not s.pdf.is_image and not s.dirty and s.undo_stack.isClean()
-                    and not any(s.annotations.values()) and s.path.lower().endswith(".pdf")
+                    and s.disk_current and s.path.lower().endswith(".pdf")
                     and not getattr(s, "security", None))
         tmp = None
         try:

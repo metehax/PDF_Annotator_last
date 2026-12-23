@@ -51,6 +51,26 @@ Klasörler: `src/` (kod + `src/ui/`; tablodaki dosya adları `src/` altındadır
 | `verdiff.py`, `ui/verdiffui.py` | Sürüm karşılaştırma (Ctrl+Alt+D, tuvalde iki kart → "Farkları bul"): motor (`load` + `compare` → `Result`: yazı farkı satır→kelime, sayfa eşleme, görsel fark) + `DiffWindow` (modsuz, eşzamanlı iki görünüm, F3), `write_report` (PDF ya da HTML rapor); `compare(..., ignore_case)` |
 | `ui/doctabs.py` | `DocTabBar`: orta tuş kapatma, bırakma sinyali, sabitli sekme genişliği, şeridin dışına sürükleme (`draggedOut/droppedOut`) |
 
+### Okuma, biçimler, gerçek işaretler ve ek araçlar (2.0'dan sonra)
+| Dosya | Görev |
+|---|---|
+| `lightmodes.py`, `reading.py`, `speech.py` | Arayüzsüz: sayfa ışığı modları (`MODES`, renk dönüşümü), okuma süresi/hedef/konum deposu, sesli okuma sarmalayıcısı (`Speaker`; testte `engine` sahtelenir) |
+| `mw_reader.py`, `ui/reader.py`, `ui/present.py` | `ReaderMixin`: okuma modu (F9), sayaç, okuma çizgisi, kendiliğinden kaydırma, `_load_position/_apply_resume`; `present` = sunum modu (Shift+F5) |
+| `importers.py` | Başka biçimler → PDF baytları: `convert(yol, cancelled, keep)` → `Imported(data, notes, attachments)`; `is_quick/is_ready`; hata `ImportFailed`. UDF, EML/MSG (`olefile`), EPUB/FB2/MOBI/CBZ, metin/HTML, HEIC (`pillow_heif`); Office dosyaları kurulu Office ile, yoksa yaklaşık düzenle. Belge içeriği ağa çıkmaz |
+| `pdfannots.py` | İşaret ↔ gerçek PDF açıklaması: `write` (kendi görünüm akışı + `/TuvalData`), `take(doc)` açarken okur ve belgeden çıkarır; çevrilemeyen, kilitli, yanıtlı olanlar belgede kalır |
+| `textsel.py` | Metin akışına göre seçim: `flow_range`, `line_rects`, `words_under`, `joined` |
+| `mw_marks.py`, `ui/linkdlg.py` | `MarksMixin`: renk noktaları, seçili işaretin özelliklerini araç çubuğundan değiştirme (`_set_mark`), seçilen metnin hızlı çubuğu, bağlantılar, ölçüm ölçeği (`set_measure_scale`, `on_calibrate`) |
+| `outline.py`, `mw_outline.py` | İçindekiler işlemleri (liste → yeni liste) ve paneli (`TocCommand` ile geri alınır); ayrıca özet ve klasörde arama pencerelerini açar |
+| `notesummary.py`, `ui/summary.py` | Vurgu/not özeti: `collect(annotations, words)` → `Item`; `export` (docx/pdf/md/html/txt) |
+| `foldersearch.py`, `ui/foldersearch.py` | Klasörde arama: `search(root, query, Options, on_file, cancelled, tess)`; okunamayan dosya ve sayfa kullanıcıya MUTLAKA söylenir |
+
+- Kaydederken `real=True` (gerçek açıklama), ekranda/küçük resimde/düzleştirmede `real=False`. Yeni çizim yolu yazarken hangisi olduğuna karar ver.
+- Dosya kaydedilince içerik diskle aynıysa `_mark_saved(s, own_file=True)`; artımlı dijital imza `s.disk_current`'a bakar.
+- Yeni işaret türü gerçek açıklama olamıyorsa sayfa içeriğine yazılır (`MeasureAnnotation` böyledir: kaydedip yeniden açınca düzenlenemez, projede düzenlenir).
+- İçeriği PDF olmayan `.pdf` dosyası açarken çevrilir (`PDFDocument.converted`): PDF'e özgü `xref` çağrıları başka belgede programı ÇÖKERTİR, önce `doc.is_pdf`.
+- Alan ölçümü tıklamalarla birikir (`PDFView._poly`); aracı, belgeyi ya da sayfa düzenini değiştiren kod `cancel_polygon()` çağırır.
+- Testler: `check_reader`, `check_importers`, `check_pdfannots`, `check_extras`. Sahtelenenler: `w.ask_link`, `w.ask_open_uri`, `w.ask_real_length`, `w.ask_scale`, `w.ask_toc_title`, `w.ask_replace_toc`.
+
 ## Kurallar
 - Yeni eylem: `_build_menus()` (`mw_build.py`) içinde `A(menu, ikon, "Metin", slot, "Kısayol")` — komut paletine (Ctrl+K) otomatik girer.
 - İşaret değişikliği her zaman `session.undo_stack.push(...Command)`; çoklu değişiklik `beginMacro/endMacro`.

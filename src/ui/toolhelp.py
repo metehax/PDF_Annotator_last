@@ -116,12 +116,60 @@ def s_ink(p, t):
     _cursor(p, path.currentPosition(), 0)
 
 
+def _flow(p, t, paint):
+    """Üç satırda kelime kelime ilerleyen seçim; paint(kutu) seçili satır parçasını boyar."""
+    _page(p, False)
+    rows = ((92, 40, 206), (30, 62, 206), (30, 84, 138))
+    total = sum(b - a for a, _y, b in rows)
+    left = total * _p(t, 0.6, 2.6)
+    pos = QPointF(rows[0][0], rows[0][1] + 8)
+    p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#c4c9d2"))
+    for y in (40, 62, 84):
+        p.drawRoundedRect(QRectF(30, y, 176, 7), 3, 3)
+    for a, y, b in rows:
+        w = min(left, b - a)
+        if w > 0:
+            paint(QRectF(a, y - 4, w, 15))
+            pos = QPointF(a + w, y + 8)
+        left -= w
+    _cursor(p, pos, _p(t, 2.8, 3.3) if t > 2.6 else 0)
+
+
 def s_highlight(p, t):
+    _flow(p, t, lambda r: p.fillRect(r, QColor(255, 233, 77, 150)))
+
+
+def s_underline(p, t):
+    _flow(p, t, lambda r: p.fillRect(QRectF(r.left(), r.bottom() - 1, r.width(), 2), INK))
+
+
+def s_strike(p, t):
+    _flow(p, t, lambda r: p.fillRect(QRectF(r.left(), r.center().y() - 1, r.width(), 2), INK))
+
+
+def s_measure(p, t):
+    _page(p, False)
+    a, b = QPointF(44, 96), QPointF(196, 50)
+    k = _p(t, 0.6, 2.2)
+    e = _lerp(a, b, k)
+    p.setPen(QPen(ACCENT, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)); p.drawLine(a, e)
+    for q in (a, e):
+        p.drawLine(q + QPointF(-2, -6), q + QPointF(2, 6))
+    m = _lerp(a, e, 0.5)
+    p.setPen(QPen(ACCENT, 1)); p.setBrush(QColor("#fff")); p.drawRoundedRect(QRectF(m.x() - 26, m.y() - 9, 52, 18), 5, 5)
+    _label(p, f"{4.8 * k:.2f} m".replace(".", ","), m.x() - 18, m.y() + 4, 11, QColor("#1d3557"))
+    _cursor(p, e, _p(t, 2.6, 3.1) if t > 2.4 else 0)
+
+
+def s_link(p, t):
     _page(p)
-    k = _p(t, 0.7, 2.2)
-    p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(255, 235, 59, 150))
-    p.drawRect(QRectF(28, 44, 150 * k, 14))
-    _cursor(p, QPointF(28 + 150 * k, 56), _p(t, 2.4, 2.9) if t > 2.2 else 0)
+    pos, _k, rel = _drag(t, QPointF(30, 56), QPointF(140, 80), 0.5, 1.6, 1.8)
+    p.setPen(QPen(ACCENT, 1.2, Qt.PenStyle.DashLine)); p.setBrush(QColor(58, 134, 255, 36))
+    p.drawRect(QRectF(QPointF(30, 56), pos).normalized())
+    _cursor(p, pos, rel)
+    if t > 2.3:
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#1b1f27")); p.drawRoundedRect(QRectF(118, 92, 84, 22), 8, 8)
+        _label(p, "→ Sayfa 12", 132, 107, 11, QColor("#fff"))
 
 
 def s_line(p, t):
@@ -282,7 +330,8 @@ def s_form(p, t):
 
 
 SCENES: Dict[str, Callable] = {
-    "select": s_select, "text": s_text, "edit": s_edit, "ink": s_ink, "highlight": s_highlight, "line": s_line,
+    "select": s_select, "text": s_text, "edit": s_edit, "ink": s_ink, "highlight": s_highlight, "underline": s_underline, "strike": s_strike,
+    "link": s_link, "measure": s_measure, "line": s_line,
     "rect": s_rect, "oval": s_oval, "redact": s_redact, "blur": s_blur, "image": s_image, "number": s_number,
     "stamp": s_stamp, "sign": s_sign, "note": s_note, "copytext": s_copytext, "crop": s_crop, "form": s_form,
 }

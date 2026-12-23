@@ -64,7 +64,7 @@ class _PageTask(QRunnable):
         else:
             try:
                 w, h = self.pdf.page_size(self.index)
-                img = self.pdf.render_qimage_sync(self.index, scale=THUMB_PX / max(w, h, 1.0))
+                img = self.pdf.thumb_image(self.index, scale=THUMB_PX / max(w, h, 1.0))
             except Exception:
                 img = QImage()
         try:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 
+import importers
 from pdf_engine import IMAGE_EXTS
 
 
@@ -53,8 +54,17 @@ PALETTE_KEYWORDS = (
     ("resim", "görsel foto ekle image"),
 )
 _IMG_PATTERNS = " ".join("*" + e for e in IMAGE_EXTS)
-OPEN_FILTER = (f"PDF ve Resimler (*.pdf {_IMG_PATTERNS});;PDF (*.pdf);;"
-               f"Resimler ({_IMG_PATTERNS})")
+
+
+def _patterns(exts) -> str:
+    return " ".join("*" + e for e in exts)
+
+
+OPEN_FILTER = (f"Açılabilen tüm dosyalar (*.pdf {_IMG_PATTERNS} {_patterns(importers.IMPORT_EXTS)});;PDF (*.pdf);;"
+               f"Resimler ({_IMG_PATTERNS} {_patterns(importers.PHOTO_EXTS)});;"
+               f"UYAP, Word, Excel, PowerPoint ({_patterns(('.udf',) + importers.OFFICE_EXTS)});;"
+               f"E-posta ({_patterns(importers.MAIL_EXTS)});;"
+               f"E-kitap ve metin ({_patterns(importers.BOOK_EXTS + importers.TEXT_EXTS)})")
 
 # (anahtar, ad, ikon, açıklama, arama kutusunda bulunması için eş anlamlılar)
 TOOLS = [
@@ -66,13 +76,17 @@ TOOLS = [
     ("line", "Çizgi / ok", "line", "Çizgi ya da ok çiz", "çiz"),
     ("rect", "Dörtgen", "rect", "Dörtgen çiz", "çiz şekil kutu kare"),
     ("oval", "Oval", "oval", "Oval çiz", "çiz şekil daire"),
-    ("highlight", "Vurgula", "highlight", "Satırları fosforlu kalemle vurgula", "fosforlu"),
+    ("measure", "Ölç", "ruler", "Uzunluk ya da alan ölç; plan ölçeği ayarlanabilir", "ölçüm mesafe alan metrekare cetvel plan"),
+    ("highlight", "Vurgula", "highlight", "Yazının üzerinden geçerek fosforlu kalemle vurgula", "fosforlu"),
+    ("underline", "Altını çiz", "underline", "Seçtiğiniz yazının altını çiz", "alt çizgi"),
+    ("strike", "Üstünü çiz", "strike", "Seçtiğiniz yazının üstünü çiz", "üstü çizili iptal"),
     ("redact", "Karart", "redact", "Kaydedince altındaki metin ve resim KALICI silinir", "gizle sansürle"),
     ("blur", "Bulanıklaştır", "blur", "Bir alanı bulanıklaştır ya da mozaikle (kalıcı)", "gizle mozaik buzla"),
     ("image", "Resim", "image", "Sayfaya resim yerleştir", "ekle fotoğraf logo"),
     ("stamp", "Damga", "stamp", "Hazır ya da kendi damganızı basın", "ekle kaşe"),
     ("sign", "İmza", "sign", "Kayıtlı elektronik imzanızı tek tıkla basın", "ekle"),
     ("note", "Yapışkan not", "note", "Sayfaya not ekle; Yorumlar panelinde görünür", "ekle yorum"),
+    ("link", "Bağlantı", "link", "Bir alanı sayfaya, web ya da e-posta adresine bağla", "ekle köprü url adres"),
     ("number", "Numara", "number", "Sıra numarası koy", "ekle numarala balon"),
     ("form", "Form alanı", "form", "Doldurulabilir form alanı oluştur (metin, onay, liste, tarih…)", "ekle"),
     ("crop", "Alanı resim olarak al", "crop", "Bir alanı görsel olarak yakala; sayfa değişmez", "kırp yakala ekran görüntüsü"),
@@ -83,7 +97,8 @@ TOOL_NAMES = {t[0]: t[1] for t in TOOLS}
 # Tek harfli araç kısayolları (yazı yazılan alanlarda devreye girmez)
 TOOL_KEYS = {"select": "V", "text": "T", "edit": "E", "ink": "P", "highlight": "H", "line": "L",
              "rect": "R", "oval": "O", "redact": "X", "image": "I", "number": "N", "stamp": "S", "crop": "C",
-             "blur": "B", "note": "M", "form": "F", "sign": "G", "copytext": "K"}
+             "blur": "B", "note": "M", "form": "F", "sign": "G", "copytext": "K",
+             "underline": "U", "strike": "J", "link": "W", "measure": "D"}
 
 APP_ID = "PDFAnnotator.Belge"
 
@@ -93,10 +108,10 @@ CANVAS_BOTTOM_INSET = 88   # araç çubuğu için çizim alanının altında bı
 TOOL_GROUPS = [
     ("select", "Seç", "select", ("select", "copytext")),
     ("text", "Yazı", "text", ("text", "edit")),
-    ("draw", "Çiz", "ink", ("ink", "line", "rect", "oval")),
-    ("mark", "Vurgula", "highlight", ("highlight",)),
+    ("draw", "Çiz", "ink", ("ink", "line", "rect", "oval", "measure")),
+    ("mark", "Vurgula", "highlight", ("highlight", "underline", "strike")),
     ("hide", "Gizle", "redact", ("redact", "blur")),
-    ("add", "Ekle", "plus", ("image", "stamp", "sign", "note", "number", "form", "crop")),
+    ("add", "Ekle", "plus", ("image", "stamp", "sign", "note", "link", "number", "form", "crop")),
 ]
 TOOL_GROUP_OF = {k: g[0] for g in TOOL_GROUPS for k in g[3]}
 # Arama kutusu boşken en üstte görünen komutlar

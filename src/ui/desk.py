@@ -62,7 +62,7 @@ class _ThumbTask(QRunnable):
         try:
             pdf = self.session.pdf
             w, h = pdf.page_size(0)
-            img = pdf.render_qimage_sync(0, scale=THUMB_PX / max(w, h, 1.0))
+            img = pdf.thumb_image(0, THUMB_PX / max(w, h, 1.0), (RedactionAnnotation, BlurAnnotation))
         except Exception:                              # belge bu arada kapatılmış olabilir
             pass
         try:
@@ -663,7 +663,7 @@ class DeskView(QWidget):
         self.dock = FloatingBar(self, "capsule", margins=(7, 7, 7, 7), spacing=2)
         self.dock_buttons = {}
         for key, ico, text, tip in (
-                ("files", "file_plus", "Dosya ekle", "PDF ya da resim ekler (Ctrl+O)"),
+                ("files", "file_plus", "Dosya ekle", "PDF, resim, Word, UDF, e-posta… ekler (Ctrl+O)"),
                 ("folder", "folder", "Klasör ekle", "Bir klasörü içindeki PDF ve fotoğraflarla tuvale koyar"),
                 ("group", "group", "Grupla", "Seçili belgeleri bir çerçevede toplar (Ctrl+G)"),
                 ("step", "step", "Adım ekle", "Otomasyon adımı ekler; adımları kablolarla bağlayın"),
@@ -912,7 +912,7 @@ class DeskView(QWidget):
     def load_thumbs(self):
         for c in self.cards.values():
             pdf = c.session.pdf
-            key = (pdf.layout_rev, pdf.page_rev(0))
+            key = (pdf.layout_rev, pdf.page_rev(0), c.session.mark_rev)
             if c.key != key and pdf.page_count:
                 c.key = key
                 self._pool.start(_ThumbTask(self._sig, c.session, key))

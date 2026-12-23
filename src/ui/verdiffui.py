@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
+from mw_common import OPEN_FILTER
 import verdiff as vd
 from ui import theme
 from ui.gallery import natural_key
@@ -84,7 +85,7 @@ class PickDialog(QDialog):
         self._sync()
 
     def _browse(self, c):
-        p, _ = QFileDialog.getOpenFileName(self, "Belge seç", "", "PDF ve resimler (*.pdf *.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp)")
+        p, _ = QFileDialog.getOpenFileName(self, "Belge seç", "", OPEN_FILTER)
         if p:
             self.add_file(c, p)
 

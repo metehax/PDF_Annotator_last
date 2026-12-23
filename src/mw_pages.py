@@ -241,7 +241,7 @@ class PagesMixin:
         if not out_path:
             return
         try:
-            annotated = s.pdf._annotated_copy(s.annotations, self.font_ctx)
+            annotated = s.pdf._annotated_copy(s.annotations, self.font_ctx, real=True)
             part = fitz.open()
             for p in pages:
                 part.insert_pdf(annotated, from_page=p, to_page=p)

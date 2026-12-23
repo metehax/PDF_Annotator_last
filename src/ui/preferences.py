@@ -32,7 +32,8 @@ SEARCH_ENTRIES = (
     ("Tema (açık / koyu)", "Görünüm"), ("Sekme şeridini göster", "Görünüm"), ("Sekme genişliği", "Görünüm"),
     ("Çalışma klasörü", "Çalışma klasörü"), ("Otomatik kurtarma", "Çalışma klasörü"),
     ("Çıktıları çalışma klasörüne kaydet", "Çalışma klasörü"),
-    ("Son kullanılan klasörü hatırla", "Genel"), ("Birlikte aç listesi", "Genel"),
+    ("Son kullanılan klasörü hatırla", "Genel"), ("Belgeleri kaldığım sayfadan aç", "Genel"),
+    ("İşaretler başka PDF programlarında düzenlenebilsin", "Genel"), ("Birlikte aç listesi", "Genel"),
     ("Taranan belgelerin klasörü", "Tarama"), ("Telefondan gelen dosyaların klasörü", "Telefon aktarımı"),
     ("Telefon aktarımı boşta süresi / boyut sınırı / PIN", "Telefon aktarımı"),
     ("Güncellemeleri denetle", "Güncelleme"), ("Klavye kısayolları", "Kısayollar"),
@@ -126,6 +127,15 @@ class PreferencesDialog(QDialog):
         self.chk_last = QCheckBox("Son kullanılan klasörü hatırla")
         self.chk_last.toggled.connect(self._last_changed)
         v.addWidget(self.chk_last)
+        self.chk_resume = QCheckBox("Belgeleri kaldığım sayfadan aç")
+        self.chk_resume.toggled.connect(
+            lambda on: None if self._loading else self._main.settings.setValue("reader/resume", bool(on)))
+        v.addWidget(self.chk_resume)
+        self.chk_real = QCheckBox("İşaretler başka PDF programlarında da düzenlenebilsin")
+        self.chk_real.toggled.connect(self._real_changed)
+        v.addWidget(self.chk_real)
+        v.addWidget(_note("Vurgu, çizgi, şekil, kalem ve notlar Acrobat gibi programlarda seçilip değiştirilebilir. "
+                          "Kapalıyken sayfaya kalıcı işlenir."))
         v.addSpacing(6)
         v.addWidget(_section("Windows"))
         row = QHBoxLayout()
@@ -140,8 +150,14 @@ class PreferencesDialog(QDialog):
         self.btn_openwith_add.clicked.connect(lambda: self._main._register_open_with())
         self.btn_openwith_del.clicked.connect(lambda: self._main._unregister_open_with())
         v.addLayout(row)
-        v.addWidget(_note("PDF ve resimlere sağ tıklayıp Birlikte aç dediğinizde bu uygulamanın görünmesini sağlar "
+        v.addWidget(_note("PDF, resim ve açılabilen öbür belgelere sağ tıklayıp Birlikte aç dediğinizde bu uygulamanın görünmesini sağlar "
                           "(yalnız sizin hesabınız için)."))
+
+    def _real_changed(self, on: bool):
+        if not self._loading:
+            from pdf_engine import PDFDocument
+            PDFDocument.real_annots = bool(on)
+            self._main.settings.setValue("export/real_annots", bool(on))
 
     def _page_look(self, v):
         v.addWidget(_section("Görünüm"))
@@ -299,6 +315,8 @@ class PreferencesDialog(QDialog):
         st = self._main.settings
         self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(str(st.value("uiTheme", "light") or "light"))))
         self.chk_tabs.setChecked(self._main.act_tabs.isChecked())
+        self.chk_resume.setChecked(self._main.resume_enabled())
+        self.chk_real.setChecked(str(self._main.settings.value("export/real_annots", "true")).lower() != "false")
         self.cb_tabw.setCurrentIndex(max(0, self.cb_tabw.findData(str(st.value("ui/tab_width", "normal") or "normal"))))
         self.chk_last.setChecked(workspace.remember_last())
         from mw_update import auto_enabled

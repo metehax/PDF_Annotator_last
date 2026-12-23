@@ -54,7 +54,7 @@ class NavMixin:
             if item is None or item.data(self._THUMB_LOADED):
                 continue
             item.setData(self._THUMB_LOADED, True)
-            task = s.pdf.make_render_task(i, False, 0.25 * self.devicePixelRatioF() * 1.2)
+            task = s.pdf.make_render_task(i, False, 0.25 * self.devicePixelRatioF() * 1.2, marks=True)
             self._thumb_tasks.append(task)
 
             def on_done(idx, qimg, _task=task, _gen=gen, _s=s):
@@ -75,6 +75,14 @@ class NavMixin:
             self.threadpool.start(task)
 
     def _build_toc(self):
+        self._toc_editing = True
+        try:
+            self._fill_toc()
+        finally:
+            self._toc_editing = False
+            self._sync_toc_buttons()
+
+    def _fill_toc(self):
         self.toc_tree.clear()
         s = self.active_session
         if not s:
@@ -87,8 +95,11 @@ class NavMixin:
             self.toc_tree.addTopLevelItem(item)
             return
         stack: List[Tuple[int, QTreeWidgetItem]] = []
-        for level, title, page in toc:
+        for row, (level, title, page) in enumerate(toc):
             item = QTreeWidgetItem([title])
+            item.setData(0, Qt.ItemDataRole.UserRole + 1, row)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            item.setToolTip(0, f"{title}\nSayfa {page}" if page > 0 else title)
             item.setData(0, Qt.ItemDataRole.UserRole, page)
             while stack and stack[-1][0] >= level:
                 stack.pop()
@@ -128,6 +139,7 @@ class NavMixin:
 
     def _after_page_change(self, index):
         s = self.active_session
+        self._reader_page_changed(index)
         self._update_page_label(index, s.pdf.page_count)
         if self.thumb_list.currentRow() != index:
             self.thumb_list.blockSignals(True)
@@ -168,6 +180,13 @@ class NavMixin:
         self.side.show_page("search")
         self.search_edit.setFocus()
         self.search_edit.selectAll()
+
+    def open_search_with(self, text: str, page=None):
+        """Verilen metni belgede arar; `page` verilirse o sayfadaki ilk eşleşmeden başlar."""
+        self._focus_search()
+        self.search_edit.setText(text)
+        self._search_from = page
+        self.run_search()
 
     def run_search(self):
         s = self.active_session
@@ -210,7 +229,8 @@ class NavMixin:
             self.search_results_list.addItem(item)
         total = len(self._search_flat)
         self.lbl_search_status.setText(f"{total} eşleşme bulundu." if total else "Eşleşme bulunamadı.")
-        self._search_pos = -1
+        start, self._search_from = getattr(self, "_search_from", None), None
+        self._search_pos = next((i - 1 for i, (p, _k) in enumerate(self._search_flat) if start is not None and p >= start), -1)
         self.view.set_all_search_highlights(result)
         if total:
             self.goto_next_search_hit()
@@ -268,7 +288,13 @@ class NavMixin:
         for v in self._views():
             if v._session is session:
                 v.refresh_page(page)
+        if page == 0:
+            session.mark_rev += 1
         if self.active_session is session:
+            it = self.thumb_list.item(page)
+            if it is not None:                       # küçük resim de işareti göstersin (art arda değişimde bir kez)
+                it.setData(self._THUMB_LOADED, False)
+                self._thumb_timer.start(500)
             if page == session.current_page and not self._desk_on:
                 self.refresh_layers_panel()
             else:
