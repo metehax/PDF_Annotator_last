@@ -2,7 +2,7 @@
 ui/icons.py
 ===========
 Uygulamanın kendi ikon seti: 24x24 görünüm kutusunda, ince çizgili
-(stroke) SVG'ler. Renk SVG'ye gömülmez; çizim anında aktif temadan
+(stroke), gövdesi açık tonla dolu (`_DUO`) SVG'ler. Renk SVG'ye gömülmez; çizim anında aktif temadan
 (ui.theme) ve düğmenin durumundan (normal / üzerinde / devre dışı /
 seçili) seçilir. Böylece tema değişince ikonlar da kendiliğinden uyar.
 
@@ -14,6 +14,7 @@ Kullanım:
 
 from __future__ import annotations
 
+import re
 from typing import Dict, Optional
 
 from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSize, Qt
@@ -51,6 +52,8 @@ _PATHS: Dict[str, str] = {
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "minus": '<path d="M5 12h14"/>',
     "check": '<path d="M20 6 9 17l-5-5"/>',
+    "flag": '<path d="M4 22V4"/><path d="M4 4h13l-2.5 4.5L17 13H4"/>',
+    "star": '<path d="m12 2.5 3.1 6.3 6.9 1-5 4.9 1.2 6.9-6.2-3.3-6.2 3.3 1.2-6.9-5-4.9 6.9-1z"/>',
     "reset": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
     "bring_front": '<path d="M5 3h14"/><path d="m18 13-6-6-6 6"/><path d="M12 7v14"/>',
     "send_back": '<path d="M5 21h14"/><path d="m6 11 6 6 6-6"/><path d="M12 17V3"/>',
@@ -67,11 +70,19 @@ _PATHS: Dict[str, str] = {
     "chevron_down": '<path d="m6 9 6 6 6-6"/>',
     "rotate_ccw": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
     "rotate_cw": '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+    "pin": '<path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4H6l4-4z"/>',
+    "flip_h": '<path d="M12 3v18"/><path d="M8 7 3 17h5z"/><path d="M16 7l5 10h-5z"/>',
+    "flip_v": '<path d="M3 12h18"/><path d="M7 8 17 3v5z"/><path d="M7 16l10 5v-5z"/>',
     "fit_width": '<path d="M3 5v14M21 5v14"/><path d="M7 12h10"/><path d="m10 9-3 3 3 3M14 9l3 3-3 3"/>',
     "fit_page": '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
     "zoom_in": '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M11 8v6M8 11h6"/>',
     "zoom_out": '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M8 11h6"/>',
     "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+    "menu": '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    "group": '<rect x="3" y="4" width="18" height="16" rx="3" stroke-dasharray="3 2.6"/><rect x="7" y="8.5" width="4" height="7" rx="1"/><rect x="13" y="8.5" width="4" height="7" rx="1"/>',
+    "step": '<rect x="7.5" y="7.5" width="9" height="9" rx="2.5"/><path d="M2.5 12h5M16.5 12h5"/>',
+    "play": '<path d="M7 4.5v15l12-7.5z"/>',
+    "desk": '<rect x="3" y="4" width="7" height="9" rx="1.5"/><rect x="14" y="4" width="7" height="6" rx="1.5"/><rect x="14" y="14" width="7" height="6" rx="1.5"/><path d="M3 17h7M3 20h4"/>',
     "grid": '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     "list": '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
     "layers": '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
@@ -91,7 +102,6 @@ _PATHS: Dict[str, str] = {
     "stamp": '<path d="M5 21h14"/><path d="M4 17.5v-2A2.5 2.5 0 0 1 6.5 13h11a2.5 2.5 0 0 1 2.5 2.5v2a.5.5 0 0 1-.5.5h-15a.5.5 0 0 1-.5-.5z"/><path d="M14 13V9.5c0-1.5 1.5-2 1.5-4a3.5 3.5 0 0 0-7 0c0 2 1.5 2.5 1.5 4V13"/>',
     "privacy": '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="M9.5 11.5h5v4h-5z"/><path d="M10.5 11.5V10a1.5 1.5 0 0 1 3 0v1.5"/>',
     "workflow": '<rect x="3" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="14" width="6" height="6" rx="1.5"/><path d="M9 7h3a3 3 0 0 1 3 3v4"/><path d="m13 12 2 2 2-2"/>',
-    "play": '<path d="M7 5v14l11-7z"/>',
     "stop": '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
     "grip": '<path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01"/>',
     "eye": '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -124,8 +134,28 @@ _PATHS: Dict[str, str] = {
     "flatten": '<path d="M3 8l9-4 9 4-9 4z"/><path d="M3 15l9 4 9-4"/>',
     "share": '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/>',
     "update": '<path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 19h14"/>',
-    "app": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 15.5l2-2 4 4"/><path d="M9 12h3"/>',
+    "app": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><rect x="8.5" y="13" width="7" height="3.5" rx="0.8" fill="currentColor"/>',
 }
+
+# İki tonlu görünüm: bu simgelerin yazılı sıradaki (0'dan) öğeleri aynı rengin
+# açık tonuyla doldurulur. Kapalı bir gövdesi olmayan simgeler çizgi kalır.
+_DUO: Dict[str, tuple] = {
+    **dict.fromkeys((
+        "open", "file", "file_plus", "save", "image", "images", "folder", "watermark", "clipboard", "rename",
+        "star", "moon", "sun", "pin", "zoom_in", "zoom_out", "search", "play", "layers", "select", "ink", "rect",
+        "oval", "highlight", "redact", "number", "privacy", "eye", "shield", "blur", "note", "comment", "form",
+        "calc", "headfoot", "warning", "lock", "info", "app"), (0,)),
+    "file_copy": (0,), "copy": (0,), "merge": (0, 1), "flag": (1,), "trash": (2,), "stamp": (1,), "printer": (1,),
+    "group": (1, 2), "step": (0,), "desk": (0, 1, 2), "grid": (0, 3), "flip_h": (1,), "flip_v": (1,), "scissors": (0, 1), "compare": (0,),
+}
+_ELEM = re.compile(r"<[^>]+?/>")
+_logo_renderer = None
+_LOGO = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34"><rect width="34" height="34" rx="10" fill="#0b5d57"/>'
+    '<path d="M10.5 7.5H19l6 6V26a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 9 26V9a1.5 1.5 0 0 1 1.5-1.5z" fill="#fff"/>'
+    '<path d="M19 7.5l6 6h-4.5A1.5 1.5 0 0 1 19 12z" fill="#8fd0c6"/>'
+    '<rect x="12" y="17" width="10" height="4.5" rx="1" fill="#0b5d57"/>'
+    '<circle cx="25" cy="24.5" r="3.5" fill="#ff7a5c" stroke="#0b5d57" stroke-width="1.5"/></svg>')
 
 
 def names():
@@ -133,7 +163,15 @@ def names():
 
 
 def svg_bytes(name: str, color: str, stroke: float = 1.75) -> bytes:
-    body = _PATHS[name].replace("currentColor", color)
+    n = -1
+
+    def tint(m):
+        nonlocal n
+        n += 1
+        el = m.group(0)
+        return el if n not in _DUO.get(name, ()) or "fill=" in el \
+            else el[:-2] + ' fill="currentColor" fill-opacity="0.2"/>'
+    body = _ELEM.sub(tint, _PATHS[name]).replace("currentColor", color)
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
         f'stroke="{color}" stroke-width="{stroke}" stroke-linecap="round" '
@@ -171,7 +209,7 @@ class _SvgIconEngine(QIconEngine):
         if self._role == "danger":
             return t["danger"]
         if self._role == "on_accent":
-            return "#ffffff"
+            return t["on_accent"]
         if self._role == "toggle" and state == QIcon.State.On:
             return t["accent_text"]
         if state == QIcon.State.On:
@@ -213,6 +251,29 @@ def icon(name: str, role: str = "default") -> QIcon:
     if name not in _PATHS:
         raise KeyError(f"Bilinmeyen ikon: {name}")
     return QIcon(_SvgIconEngine(name, role))
+
+
+def logo_pixmap(size: int, scale: float = 1.0) -> QPixmap:
+    """Tuval logosu (kendi renkleriyle; temadan bağımsız)."""
+    global _logo_renderer
+    if _logo_renderer is None:
+        _logo_renderer = QSvgRenderer(QByteArray(_LOGO.encode("utf-8")))
+    w = max(1, int(round(size * scale)))
+    pm = QPixmap(w, w)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    _logo_renderer.render(p, QRectF(0, 0, w, w))
+    p.end()
+    pm.setDevicePixelRatio(scale)
+    return pm
+
+
+def logo_icon() -> QIcon:
+    ic = QIcon()
+    for s in (16, 20, 24, 32, 48, 64, 128, 256):
+        ic.addPixmap(logo_pixmap(s))
+    return ic
 
 
 def pixmap(name: str, size: int, color: Optional[str] = None, scale: float = 1.0) -> QPixmap:

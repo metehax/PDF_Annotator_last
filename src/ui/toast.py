@@ -10,6 +10,7 @@ olarak gösterilir.
 
 from __future__ import annotations
 
+import time
 from typing import Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QTimer
@@ -110,13 +111,16 @@ class ToastManager:
 
     def __init__(self, host: QWidget):
         self.host = host
+        self.lift = lambda: 0                 # alttan ek boşluk (tuvalin alt çubukları için)
         self._toasts: List[Toast] = []
+        self.last_shown = -10.0
 
     def show(self, text: str, kind: str = "success",
              action: Optional[Tuple[str, Callable[[], None]]] = None, timeout_ms: int = 3200) -> Toast:
         t = Toast(self.host, text, kind, action, timeout_ms)
         t.destroyed.connect(lambda _=None, t=t: self._forget(t))
         self._toasts.append(t)
+        self.last_shown = time.monotonic()
         while len(self._toasts) > self.MAX:
             self._toasts.pop(0).dismiss()
         self.relayout()
@@ -130,7 +134,7 @@ class ToastManager:
 
     def relayout(self) -> None:
         try:
-            y = self.host.height() - self.MARGIN
+            y = self.host.height() - self.MARGIN - self.lift()
         except RuntimeError:            # pencere kapanırken ana bölge silinmiş olabilir
             return
         for t in reversed(self._toasts):
@@ -141,3 +145,43 @@ class ToastManager:
                 y -= self.GAP
             except RuntimeError:        # C++ tarafı zaten silinmiş
                 pass
+
+
+class StatusPill(QLabel):
+    """Üst ortada birkaç saniye görünen kısa bilgi. Aynı anda bildirim çıktıysa görünmez."""
+
+    def __init__(self, host: QWidget):
+        super().__init__(host)
+        self.setObjectName("statusPill")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.toasts: Optional[ToastManager] = None
+        self._show_timer = QTimer(self)
+        self._show_timer.setSingleShot(True)
+        self._show_timer.timeout.connect(self._appear)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
+        self.hide()
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.hide()
+        self._show_timer.stop()
+        if text:
+            self._show_timer.start(0)
+
+    def reset(self) -> None:
+        """Bekleyen ya da görünen bilgiyi kaldırır (araç/belge değişince bayat yazı kalmasın)."""
+        self.setText("")
+
+    def _appear(self) -> None:
+        if self.toasts is not None and time.monotonic() - self.toasts.last_shown < 0.5:
+            return
+        host = self.parentWidget()
+        text = self.text()
+        super().setText(self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, max(120, host.width() - 80)))
+        self.adjustSize()
+        self.move((host.width() - self.width()) // 2, 12)
+        self.show()
+        self.raise_()
+        self._hide_timer.start(4500)

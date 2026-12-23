@@ -8,21 +8,21 @@ Hiç belge açık değilken gösterilen açılış ekranı: sürükle-bırak ala
 from __future__ import annotations
 
 import os
-from typing import List
+from typing import Callable, List
 
 from PySide6.QtCore import QSize, Qt, Signal
-from typing import Callable
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
-from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget,
-)
-
+import appinfo
 from ui import theme
-from ui.icons import icon, pixmap as icon_pixmap
+from ui.icons import icon, logo_pixmap, pixmap as icon_pixmap
 
 
-CARDS = (("open", "open", "Aç"), ("scan", "scan", "Tara"), ("phone", "phone", "Telefondan al"),
-         ("merge", "merge", "Birleştir"), ("split", "split", "Böl"))
+# karşılamadaki kısa yollar: (anahtar, simge, ad)
+QUICK = [("scan", "scan", "Tara"), ("phone", "phone", "Telefondan al"), ("merge", "merge", "Birleştir"),
+         ("split", "split", "Böl")]
+if appinfo.KURUMSAL:
+    QUICK.pop(1)
 
 
 def _hide_button(tip: str = "Listeden gizle (dosya silinmez)") -> QToolButton:
@@ -96,26 +96,44 @@ class WelcomeScreen(QWidget):
     openRequested = Signal()
     recentRequested = Signal(str)
     recentHidden = Signal(str)
-    cardRequested = Signal(str)          # "open" | "scan" | "phone" | "merge" | "split"
+    galleryRequested = Signal()
+    folderRequested = Signal()
+    cardRequested = Signal(str)          # QUICK anahtarı
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("welcome")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 24, 24, 24)
+        # kısa ekranda (1366×768) içerik ezilmesin, kaysın
+        body = QWidget()
+        body.setObjectName("welcomeBody")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(body)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)      # tekerlekle kayar; tuvalin ortasında çizgi durmasın
+        scroll.viewport().setAutoFillBackground(False)
+        body.setAutoFillBackground(False)
+        full = QVBoxLayout(self)
+        full.setContentsMargins(0, 0, 0, 0)
+        full.addWidget(scroll)
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(20, 20, 20, 10)
         outer.addStretch(2)
 
         card = QWidget()
+        card.setObjectName("welcomeCard")          # tuvalin noktaları yazıların arasından geçmesin
         card.setMaximumWidth(560)
         v = QVBoxLayout(card)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(18)
 
-        title = QLabel("PDF ve resimlerinizi açın")
+        self._logo = QLabel()
+        self._logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        v.addWidget(self._logo)
+        title = QLabel("Dosyalarınızı tuvale bırakın")
         title.setObjectName("welcomeTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub = QLabel("İşaretleyin, düzenleyin, karşılaştırın ve dışa aktarın.")
+        sub = QLabel("PDF ve resimleri düzenleyin, birleştirin, topluca işleyin.")
         sub.setObjectName("welcomeSub")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(title)
@@ -129,7 +147,7 @@ class WelcomeScreen(QWidget):
         self._drop_icon = QLabel()
         self._drop_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         dv.addWidget(self._drop_icon)
-        hint = QLabel("Dosyaları buraya sürükleyip bırakın")
+        hint = QLabel("Sürükleyip bırakın ya da seçin")
         hint.setObjectName("dropHint")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         dv.addWidget(hint)
@@ -146,6 +164,22 @@ class WelcomeScreen(QWidget):
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(self.btn_open)
+        self.btn_folder = QPushButton(icon("folder"), "Klasör aç")
+        self.btn_folder.setObjectName("secondary")
+        self.btn_folder.setIconSize(QSize(18, 18))
+        self.btn_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_folder.setMinimumHeight(38)
+        self.btn_folder.setToolTip("Bir klasördeki PDF'leri (alt klasörler dahil) tuvale açar")
+        self.btn_folder.clicked.connect(self.folderRequested.emit)
+        row.addWidget(self.btn_folder)
+        self.btn_gallery = QPushButton(icon("images"), "Çok sayıda fotoğraf")
+        self.btn_gallery.setObjectName("secondary")
+        self.btn_gallery.setIconSize(QSize(18, 18))
+        self.btn_gallery.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_gallery.setMinimumHeight(38)
+        self.btn_gallery.setToolTip("Görsel masası: fotoğrafları önizlemeyle ayıklayın, döndürün, PDF'e birleştirin (Ctrl+Shift+G)")
+        self.btn_gallery.clicked.connect(self.galleryRequested.emit)
+        row.addWidget(self.btn_gallery)
         row.addStretch(1)
         dv.addSpacing(4)
         dv.addLayout(row)
@@ -155,21 +189,22 @@ class WelcomeScreen(QWidget):
         dv.addWidget(shortcut)
         v.addWidget(self.drop)
 
-        cards = QHBoxLayout()
-        cards.setSpacing(8)
+        quick = QHBoxLayout()
+        quick.setSpacing(4)
+        quick.addStretch(1)
         self.cards = {}
-        for key, ico_name, label in CARDS:
-            b = QPushButton(icon(ico_name), label)
-            b.setObjectName("welcomeCard")
-            b.setIconSize(QSize(24, 24))
+        for key, ico, text in QUICK:
+            b = QPushButton(icon(ico), text)
+            b.setObjectName("quickLink")
+            b.setIconSize(QSize(18, 18))
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setMinimumHeight(64)
             b.clicked.connect(lambda _=False, k=key: self.cardRequested.emit(k))
-            cards.addWidget(b, 1)
+            quick.addWidget(b)
             self.cards[key] = b
-        v.addLayout(cards)
+        quick.addStretch(1)
+        v.addLayout(quick)
 
-        self.recent_title = QLabel("SON AÇILANLAR")
+        self.recent_title = QLabel("Son açılanlar")
         self.recent_title.setObjectName("sectionTitle")
         v.addWidget(self.recent_title)
         self.recent_box = QVBoxLayout()
@@ -186,6 +221,7 @@ class WelcomeScreen(QWidget):
         self.refresh_theme()
 
     def refresh_theme(self) -> None:
+        self._logo.setPixmap(logo_pixmap(64, self.devicePixelRatioF()))
         self._drop_icon.setPixmap(icon_pixmap("download", 40, theme.current()["accent_text"],
                                               self.devicePixelRatioF()))
         self.set_recent(self._recent)

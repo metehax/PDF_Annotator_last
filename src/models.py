@@ -23,9 +23,12 @@ Tasarım ilkeleri:
 
 from __future__ import annotations
 
+import copy
 import math
+import re
 import os
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -39,7 +42,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem, QGraphicsItem, QGraphicsItemGroup, QGraphicsPathItem,
     QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsSimpleTextItem,
-    QGraphicsTextItem,
 )
 
 RENDER_SCALE = 2.0          # Sayfa render çözünürlük çarpanı (ekran önizleme)
@@ -122,6 +124,48 @@ def catmull_rom_to_beziers(points: List[Tuple[float, float]]
 
 
 # ---------------------------------------------------------------------------
+# Sayfaya yazma yerleşimi (döndürülmüş / kırpılmış sayfalar)
+# ---------------------------------------------------------------------------
+class PagePlacement:
+    """İşaretlerin GÖRÜNEN sayfa koordinatlarını, döndürmesi geçici olarak kaldırılmış
+    sayfanın koordinatlarına çevirir. `rot`: metin/resmin sayfada dik görünmesi için gereken açı."""
+
+    def __init__(self, matrix=None, rot: int = 0, visible: Optional["fitz.Rect"] = None):
+        self.matrix = matrix
+        self.rot = rot
+        self.visible = visible                  # görünen sayfa alanı
+
+    def pt(self, x: float, y: float) -> "fitz.Point":
+        p = fitz.Point(x, y)
+        return p * self.matrix if self.rot else p
+
+    def rect(self, r) -> "fitz.Rect":
+        if isinstance(r, QRectF):
+            r = (r.left(), r.top(), r.right(), r.bottom())
+        r = fitz.Rect(r)
+        return (r * self.matrix).normalize() if self.rot else r
+
+
+UPRIGHT = PagePlacement()
+
+
+@contextmanager
+def upright_page(page: "fitz.Page"):
+    """Sayfaya yazmanın TEK doğru yolu: `with upright_page(page) as pl:`. PyMuPDF'in yazma
+    işlevleri döndürülmüş (özellikle kırpılmış) sayfada yanlış yere yazar; blok boyunca
+    döndürme kaldırılır, çıkışta geri konur."""
+    rot = int(page.rotation) % 360
+    pl = PagePlacement(fitz.Matrix(page.derotation_matrix), rot, fitz.Rect(page.rect))
+    if rot:
+        page.set_rotation(0)
+    try:
+        yield pl
+    finally:
+        if rot:
+            page.set_rotation(rot)
+
+
+# ---------------------------------------------------------------------------
 # Annotation model ailesi
 # ---------------------------------------------------------------------------
 _ANNOTATION_REGISTRY: Dict[str, type] = {}
@@ -148,7 +192,7 @@ class Annotation:
         raise NotImplementedError
 
     # -- PyMuPDF'e kalıcı yazma ------------------------------------------
-    def apply_to_page(self, page: "fitz.Page", font_ctx) -> None:
+    def apply_to_page(self, page: "fitz.Page", font_ctx, pl: "PagePlacement" = UPRIGHT) -> None:
         raise NotImplementedError
 
     # -- taşıma -----------------------------------------------------------
@@ -179,50 +223,165 @@ class Annotation:
         raise NotImplementedError
 
 
+class _TextItem(QGraphicsItem):
+    """Metin kutusunun ekrandaki hâli. Satırlar TextAnnotation.layout() ile yerleştirilir;
+    PDF çıktısı da aynı yerleşimi kullandığından ikisi birebir örtüşür."""
+
+    def __init__(self, ann: "TextAnnotation"):
+        super().__init__()
+        self._rect = QRectF(ann.rect)
+        self._ann = ann
+        self._lines = ann.layout()
+        self._font = ann.qfont()
+
+    def boundingRect(self) -> QRectF:
+        return self._rect.adjusted(-1, -1, 1, 1)
+
+    def shape(self) -> QPainterPath:
+        p = QPainterPath()
+        p.addRect(self._rect)              # yalnız harflere değil kutunun her yerine tıklanabilsin
+        return p
+
+    def paint(self, painter, option, widget=None):
+        a = self._ann
+        a.paint_box(painter, self._rect)
+        painter.setPen(a.color)
+        painter.setFont(self._font)
+        k = a.size / a.FONT_PX
+        for text, x, y in self._lines:
+            painter.save()
+            painter.translate(x, y)
+            painter.scale(k, k)
+            painter.drawText(QPointF(0, 0), text)
+            painter.restore()
+
+
 @_register("text")
 class TextAnnotation(Annotation):
-    """Çok satırlı metin notu. PDF'e insert_textbox ile yazılır (satır
-    kaydırmalarını doğru işler); Türkçe karakterler için güvenli font
-    fallback mekanizması PDFEngine.resolve_font() tarafından sağlanır."""
+    """Çok satırlı metin notu: yazı tipi, punto, kalın/italik, hizalama, zemin ve çerçeve.
+    auto_width: kutu en uzun satıra göre genişler (elle daraltılınca kapanır, satır kaydırılır)."""
+
+    FONT_PX = 100                          # ekranda bu boyda çizilip ölçeklenir (kesirli punto için)
 
     def __init__(self, rect: QRectF, text: str, color: QColor, size: float,
-                 font_family: str = "Arial"):
+                 font_family: str = "Arial", bg: Optional[QColor] = None,
+                 border: Optional[QColor] = None, bold: bool = False, italic: bool = False,
+                 align: str = "left", pad: float = 0.0, auto_width: bool = False):
         super().__init__()
         self.rect = QRectF(rect)
         self.text = text
         self.color = QColor(color)
         self.size = float(size)
         self.font_family = font_family
+        self.bg = QColor(bg) if bg is not None else None
+        self.border = QColor(border) if border is not None else None
+        self.bold = bool(bold)
+        self.italic = bool(italic)
+        self.align = align
+        self.pad = float(pad)
+        self.auto_width = bool(auto_width)
+
+    # -- yerleşim (ekran + PDF ortak) ---------------------------------------
+    def _font(self):
+        from fonts import font_metrics, resolve_variant
+        return font_metrics(resolve_variant(self.font_family, self.bold, self.italic)[0])
+
+    def qfont(self) -> QFont:
+        from fonts import resolve_variant
+        _path, bold, italic = resolve_variant(self.font_family, self.bold, self.italic)
+        f = QFont(self.font_family)
+        f.setPixelSize(self.FONT_PX)
+        f.setBold(bold)
+        f.setItalic(italic)
+        f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        return f
+
+    def _line_height(self, font) -> float:
+        return self.size * max(1.15, font.ascender - font.descender)
+
+    def _wrap(self, font) -> List[str]:
+        paras = self.text.replace("\t", "    ").split("\n")
+        if self.auto_width:
+            return paras
+        avail = max(self.size, self.rect.width() - 2 * self.pad) + 0.5
+        out: List[str] = []
+        for para in paras:
+            line = ""
+            for word in re.findall(r"\s+|\S+", para):
+                if font.text_length((line + word).rstrip(), fontsize=self.size) <= avail:
+                    line += word
+                    continue
+                if line.strip():
+                    out.append(line.rstrip())
+                    line = ""
+                word = word.lstrip()
+                while word and font.text_length(word, fontsize=self.size) > avail:
+                    n = 1                    # satıra sığmayan tek sözcük harften bölünür
+                    while n < len(word) and font.text_length(word[:n + 1], fontsize=self.size) <= avail:
+                        n += 1
+                    out.append(word[:n])
+                    word = word[n:]
+                line = word
+            out.append(line.rstrip())
+        return out
+
+    def layout(self) -> List[Tuple[str, float, float]]:
+        """[(satır, x, taban çizgisi y)] — sayfa koordinatında."""
+        font = self._font()
+        step = self._line_height(font)
+        y = self.rect.top() + self.pad + self.size * font.ascender
+        out = []
+        for line in self._wrap(font):
+            x = self.rect.left() + self.pad
+            if self.align != "left":
+                free = self.rect.width() - 2 * self.pad - font.text_length(line, fontsize=self.size)
+                x += free / 2 if self.align == "center" else free
+            if line:
+                out.append((line, x, y))
+            y += step
+        return out
+
+    def fit(self, max_right: Optional[float] = None) -> None:
+        """Kutuyu içeriğe oturtur. max_right verilirse kutu sayfanın sağından taşmaz."""
+        font = self._font()
+        if self.auto_width:
+            w = max((font.text_length(t, fontsize=self.size) for t in self._wrap(font)), default=0.0)
+            w = max(self.size, w) + 2 * self.pad
+            if max_right is not None and self.rect.left() + w > max_right:
+                self.auto_width = False
+                w = max(40.0, max_right - self.rect.left())
+            self.rect.setWidth(w)
+        self.rect.setHeight(len(self._wrap(font)) * self._line_height(font) + 2 * self.pad)
+
+    def paint_box(self, painter, rect: QRectF) -> None:
+        if self.bg is None and self.border is None:
+            return
+        painter.setBrush(QBrush(self.bg) if self.bg is not None else QBrush(Qt.BrushStyle.NoBrush))
+        painter.setPen(QPen(self.border, 0.8) if self.border is not None else QPen(Qt.PenStyle.NoPen))
+        painter.drawRect(rect)
 
     def create_item(self) -> QGraphicsItem:
-        item = QGraphicsTextItem(self.text)
-        font = QFont(self.font_family)
-        font.setPointSizeF(max(1.0, self.size))
-        item.setFont(font)
-        item.setDefaultTextColor(self.color)
-        item.setPos(self.rect.topLeft())
-        item.setTextWidth(max(20.0, self.rect.width()))
-        return item
+        return _TextItem(self)
 
-    def apply_to_page(self, page, font_ctx) -> None:
-        r = fitz.Rect(self.rect.left(), self.rect.top(), self.rect.right(), self.rect.bottom())
-        color = qcolor_to_fitz(self.color)
-        kwargs = dict(fontsize=self.size, color=color, fill_opacity=1, align=0, lineheight=1.15)
-        from fonts import pdf_font_ctx
-        font_ctx = pdf_font_ctx(self.font_family) or font_ctx
-        if font_ctx is not None:
-            rc = page.insert_textbox(r, self.text, fontname=font_ctx[0], fontfile=font_ctx[1], **kwargs)
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+        from fonts import resolve_variant
+        path, bold, italic = resolve_variant(self.font_family, self.bold, self.italic)
+        if self.bg is not None or self.border is not None:
+            page.draw_rect(pl.rect(self.rect),
+                           color=qcolor_to_fitz(self.border) if self.border is not None else None,
+                           fill=qcolor_to_fitz(self.bg) if self.bg is not None else None,
+                           width=0.8 if self.border is not None else 0,
+                           fill_opacity=self.bg.alphaF() if self.bg is not None else 1)
+        if path:
+            safe = "".join(ch for ch in self.font_family.lower() if ch.isalnum())
+            kw = dict(fontname=f"pa_{safe}{'b' if bold else ''}{'i' if italic else ''}", fontfile=path)
+        elif font_ctx is not None:
+            kw = dict(fontname=font_ctx[0], fontfile=font_ctx[1])
         else:
-            rc = page.insert_textbox(r, self.text, fontname="helv", **kwargs)
-        if rc < 0:
-            # Kutu metne sığmadı: aynı genişlikte, yeterince uzun bir kutuyla
-            # tekrar dene ki metin asla sessizce kaybolmasın.
-            grown = fitz.Rect(r.x0, r.y0, r.x1, r.y1 + abs(rc) + self.size * 2)
-            if font_ctx is not None:
-                page.insert_textbox(grown, self.text, fontname=font_ctx[0],
-                                     fontfile=font_ctx[1], **kwargs)
-            else:
-                page.insert_textbox(grown, self.text, fontname="helv", **kwargs)
+            kw = dict(fontname="helv")
+        for line, x, y in self.layout():
+            page.insert_text(pl.pt(x, y), line, fontsize=self.size, rotate=pl.rot,
+                             color=qcolor_to_fitz(self.color), **kw)
 
     def translate(self, dx, dy) -> None:
         self.rect.translate(dx, dy)
@@ -238,17 +397,45 @@ class TextAnnotation(Annotation):
         scale = max(0.1, self.rect.height() / old_h)
         self.size = max(4.0, self.size * scale) if abs(scale - 1.0) > 1e-6 else self.size
 
+    def resize_to(self, rect: QRectF) -> None:
+        """Kulpla boyutlandırma: yan kulplar satır genişliğini, diğerleri puntoyu değiştirir."""
+        old = QRectF(self.rect)
+        self.set_rect(rect)
+        if abs(rect.width() - old.width()) > 0.5 and abs(rect.height() - old.height()) <= 0.5:
+            self.auto_width = False
+        bottom = self.rect.bottom()
+        self.fit()
+        if abs(rect.top() - old.top()) > 0.5:       # üst kulptan çekildi: alt kenar sabit kalsın
+            self.rect.moveBottom(bottom)
+
+    # -- durum (geri al / serileştirme) ---------------------------------------
+    def snapshot(self) -> dict:
+        d = self.to_dict()
+        d.pop("uid")
+        return d
+
+    def restore(self, st: dict) -> None:
+        uid = self.uid
+        self.__dict__.update(self._from_dict(st).__dict__)
+        self.uid = uid
+
     def to_dict(self) -> dict:
+        hexa = lambda c: color_to_hex_alpha(c) if c is not None else None  # noqa: E731
         return dict(type=self.TYPE, uid=self.uid,
                     rect=[self.rect.x(), self.rect.y(), self.rect.width(), self.rect.height()],
                     text=self.text, color=color_to_hex_alpha(self.color), size=self.size,
-                    font_family=self.font_family)
+                    font_family=self.font_family, bg=hexa(self.bg), border=hexa(self.border),
+                    bold=self.bold, italic=self.italic, align=self.align, pad=self.pad,
+                    auto_width=self.auto_width)
 
     @classmethod
     def _from_dict(cls, d):
         x, y, w, h = d["rect"]
+        col = lambda k: color_from_hex_alpha(d[k]) if d.get(k) else None  # noqa: E731
         obj = cls(QRectF(x, y, w, h), d["text"], color_from_hex_alpha(d["color"]), d["size"],
-                  d.get("font_family", "Arial"))
+                  d.get("font_family", "Arial"), col("bg"), col("border"), d.get("bold", False),
+                  d.get("italic", False), d.get("align", "left"), d.get("pad", 0.0),
+                  d.get("auto_width", False))
         obj.uid = d.get("uid", obj.uid)
         return obj
 
@@ -291,19 +478,19 @@ class InkAnnotation(Annotation):
         item.setPen(pen)
         return item
 
-    def apply_to_page(self, page, font_ctx) -> None:
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         color = qcolor_to_fitz(self.color)
         segs = self._segments()
         if segs:
             for p0, c1, c2, p3 in segs:
-                page.draw_bezier(fitz.Point(*p0), fitz.Point(*c1), fitz.Point(*c2), fitz.Point(*p3),
+                page.draw_bezier(pl.pt(*p0), pl.pt(*c1), pl.pt(*c2), pl.pt(*p3),
                                   color=color, width=self.width, stroke_opacity=self.opacity,
                                   lineCap=1, lineJoin=1)
         elif len(self.points) == 1:
-            page.draw_circle(fitz.Point(*self.points[0]), self.width / 2, color=color, fill=color,
+            page.draw_circle(pl.pt(*self.points[0]), self.width / 2, color=color, fill=color,
                               stroke_opacity=self.opacity, fill_opacity=self.opacity)
         elif len(self.points) == 2:
-            page.draw_line(fitz.Point(*self.points[0]), fitz.Point(*self.points[1]),
+            page.draw_line(pl.pt(*self.points[0]), pl.pt(*self.points[1]),
                             color=color, width=self.width, stroke_opacity=self.opacity, lineCap=1)
 
     def translate(self, dx, dy) -> None:
@@ -355,10 +542,10 @@ class LineAnnotation(Annotation):
         item.setPen(pen)
         return item
 
-    def apply_to_page(self, page, font_ctx) -> None:
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         color = qcolor_to_fitz(self.color)
         for a, b in self._segments():
-            page.draw_line(fitz.Point(*a), fitz.Point(*b), color=color,
+            page.draw_line(pl.pt(*a), pl.pt(*b), color=color,
                             width=self.width, stroke_opacity=self.opacity, lineCap=1)
 
     def translate(self, dx, dy) -> None:
@@ -408,8 +595,8 @@ class ShapeAnnotation(Annotation):
             item.setPen(QPen(Qt.PenStyle.NoPen))
         return item
 
-    def apply_to_page(self, page, font_ctx) -> None:
-        r = fitz.Rect(self.rect.left(), self.rect.top(), self.rect.right(), self.rect.bottom())
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+        r = pl.rect(self.rect)
         fill = qcolor_to_fitz(self.fill)
         outline = qcolor_to_fitz(self.outline)
         common = dict(color=outline, fill=fill, width=self.width if outline else 0,
@@ -459,8 +646,8 @@ class HighlightAnnotation(Annotation):
         item.setPen(QPen(Qt.PenStyle.NoPen))
         return item
 
-    def apply_to_page(self, page, font_ctx) -> None:
-        r = fitz.Rect(self.rect.left(), self.rect.top(), self.rect.right(), self.rect.bottom())
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+        r = pl.rect(self.rect)
         page.draw_rect(r, color=None, fill=qcolor_to_fitz(self.color), fill_opacity=self.opacity)
 
     def translate(self, dx, dy) -> None:
@@ -564,17 +751,11 @@ class RedactionAnnotation(Annotation):
     def create_item(self) -> QGraphicsItem:
         return RedactItem(self.rect, self.fill_color, self.quiet, self.label)
 
-    def apply_to_page(self, page, font_ctx) -> None:
-        r = fitz.Rect(self.rect.left(), self.rect.top(), self.rect.right(), self.rect.bottom())
-        if page.rotation:
-            # redact döndürülmemiş sayfa koordinatı ister (get_pixmap/ekran ise görünen): BlurAnnotation ile aynı dönüşüm
-            un = fitz.Rect(r) * page.derotation_matrix
-            un.normalize()
-            pos = page.cropbox_position
-            r = fitz.Rect(un.x0 + pos.x, un.y0 + pos.y, un.x1 + pos.x, un.y1 + pos.y)
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+        r = pl.rect(self.rect)
         page.add_redact_annot(r, fill=qcolor_to_fitz(self.fill_color) or (0, 0, 0))
 
-    def draw_label(self, page, font_ctx) -> None:
+    def draw_label(self, page, font_ctx, pl=UPRIGHT) -> None:
         """Etiket metnini kutunun ortasına yazar. `apply_redactions()`'tan SONRA çağrılır (altındaki içerik silindikten
         sonra); renk dolguya göre otomatik (koyu zemin → beyaz, açık zemin → siyah); kutuya sığacak punto seçilir."""
         text = self.label.strip()
@@ -596,15 +777,9 @@ class RedactionAnnotation(Annotation):
             size -= 0.5
         if font.text_length(text, fontsize=size) > r.width - 2:
             return                                  # sığmıyor: okunaksız etiket yazma
-        box = fitz.Rect(r.x0, r.y0 + max(0.0, (r.height - size * 1.25) / 2), r.x1, r.y1)
-        kw = dict(fontsize=size, color=color, align=1)
-        if page.rotation:
-            # insert_textbox döndürülmemiş koordinat ister; metin görünen yönde dik dursun diye sayfa açısı kadar döndürülür
-            un = fitz.Rect(box) * page.derotation_matrix
-            un.normalize()
-            pos = page.cropbox_position
-            box = fitz.Rect(un.x0 + pos.x, un.y0 + pos.y, un.x1 + pos.x, un.y1 + pos.y)
-            kw["rotate"] = int(page.rotation)
+        box = pl.rect(QRectF(r.x0, r.y0 + max(0.0, (r.height - size * 1.25) / 2), r.width,
+                             r.height - max(0.0, (r.height - size * 1.25) / 2)))
+        kw = dict(fontsize=size, color=color, align=1, rotate=pl.rot)
         page.insert_textbox(box, text, fontname=fname, **({"fontfile": ffile} if ffile else {}), **kw)
 
     def translate(self, dx, dy) -> None:
@@ -662,14 +837,15 @@ class NumberAnnotation(Annotation):
         group.setPos(self.x, self.y)
         return group
 
-    def apply_to_page(self, page, font_ctx) -> None:
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         color = qcolor_to_fitz(self.color)
         r = self.size * 0.9
-        page.draw_circle(fitz.Point(self.x, self.y), r, color=color, fill=color)
+        page.draw_circle(pl.pt(self.x, self.y), r, color=color, fill=color)
         text = str(self.number)
         tw = fitz.get_text_length(text, fontname="hebo", fontsize=self.size)
-        baseline = fitz.Point(self.x - tw / 2, self.y + self.size * 0.35)
-        page.insert_text(baseline, text, fontsize=self.size, color=(1, 1, 1), fontname="hebo")
+        baseline = pl.pt(self.x - tw / 2, self.y + self.size * 0.35)
+        page.insert_text(baseline, text, fontsize=self.size, color=(1, 1, 1), fontname="hebo",
+                         rotate=pl.rot)
 
     def translate(self, dx, dy) -> None:
         self.x += dx
@@ -737,11 +913,11 @@ class ImageAnnotation(Annotation):
         item.setOpacity(max(0.0, min(1.0, self.opacity)))
         return item
 
-    def apply_to_page(self, page, font_ctx) -> None:
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         from pdf_engine import bake_opacity_into_image  # local import: döngüsel bağımlılığı önler
-        r = fitz.Rect(self.rect.left(), self.rect.top(), self.rect.right(), self.rect.bottom())
+        r = pl.rect(self.rect)
         stream = bake_opacity_into_image(self.image_bytes, self.opacity)
-        page.insert_image(r, stream=stream, keep_proportion=False, overlay=True)
+        page.insert_image(r, stream=stream, keep_proportion=False, overlay=True, rotate=pl.rot)
 
     def translate(self, dx, dy) -> None:
         self.rect.translate(dx, dy)
@@ -752,6 +928,41 @@ class ImageAnnotation(Annotation):
     def set_rect(self, rect: QRectF) -> None:
         self.rect = QRectF(rect)
         self._qimage_cache = self._qimage_cache  # pixmap yeniden ölçeklenir, veri sabit kalır
+
+    # -- döndürme / çevirme ---------------------------------------------------
+    IMAGE_OPS = ("cw", "ccw", "180", "flip_h", "flip_v")
+
+    def transformed(self, op: str) -> Tuple[bytes, QRectF]:
+        """`op` uygulanmış (PNG verisi, yeni alan). Alanın merkezi sabit kalır;
+        90° döndürmede genişlik ile yükseklik yer değiştirir. Nesneyi değiştirmez."""
+        from PySide6.QtCore import QBuffer, QIODevice
+        t = QTransform()
+        if op == "cw":
+            t.rotate(90)
+        elif op == "ccw":
+            t.rotate(-90)
+        elif op == "180":
+            t.rotate(180)
+        elif op == "flip_h":
+            t.scale(-1, 1)
+        elif op == "flip_v":
+            t.scale(1, -1)
+        else:
+            raise ValueError(op)
+        img = self._qimage().transformed(t, Qt.TransformationMode.SmoothTransformation)
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        r = QRectF(self.rect)
+        if op in ("cw", "ccw"):
+            c = r.center()
+            r = QRectF(c.x() - r.height() / 2, c.y() - r.width() / 2, r.height(), r.width())
+        return bytes(buf.data()), r
+
+    def restore_image(self, data: bytes, rect: QRectF) -> None:
+        self.image_bytes = data
+        self.rect = QRectF(rect)
+        self._qimage_cache = None
 
     def to_dict(self) -> dict:
         import base64
@@ -786,7 +997,6 @@ class BlurAnnotation(Annotation):
         self.mode = mode if mode in ("blur", "pixel") else "blur"
         self._png: Optional[bytes] = None        # dışa aktarım sırasında hazırlanır
         self._clip = None
-        self._rot = 0
 
     def create_item(self) -> QGraphicsItem:
         item = QGraphicsRectItem(self.rect)
@@ -799,11 +1009,11 @@ class BlurAnnotation(Annotation):
         item.setToolTip("Bulanıklaştırma" if self.mode == "blur" else "Mozaik")
         return item
 
-    def prepare(self, page: "fitz.Page") -> None:
+    def prepare(self, page: "fitz.Page", pl: "PagePlacement" = UPRIGHT) -> None:
         """Alanı sayfadan çizip bulanıklaştırır (alan silinmeden ÖNCE çağrılır)."""
         import io
         from PIL import Image, ImageFilter
-        clip = fitz.Rect(self.rect.left(), self.rect.top(), self.rect.right(), self.rect.bottom())
+        clip = pl.rect(self.rect)
         clip &= page.rect
         if clip.is_empty:
             self._png = None
@@ -820,21 +1030,15 @@ class BlurAnnotation(Annotation):
         buf = io.BytesIO()
         im.save(buf, "PNG")
         self._png = buf.getvalue()
-        # redact / insert_image döndürülmemiş sayfa koordinatı ister, get_pixmap ise görünen
-        un = fitz.Rect(clip) * page.derotation_matrix
-        un.normalize()
-        pos = page.cropbox_position
-        self._clip = fitz.Rect(un.x0 + pos.x, un.y0 + pos.y, un.x1 + pos.x, un.y1 + pos.y)
-        self._rot = int(page.rotation)
+        self._clip = clip            # sayfa düzken (upright_page) her iki API de aynı koordinatı kullanır
 
     def erase_rect(self) -> "fitz.Rect":
         return self._clip
 
-    def apply_to_page(self, page, font_ctx) -> None:
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
         if not self._png:
             return
-        page.insert_image(self._clip, stream=self._png, keep_proportion=False, overlay=True,
-                          rotate=self._rot)
+        page.insert_image(self._clip, stream=self._png, keep_proportion=False, overlay=True)
 
     def translate(self, dx, dy) -> None:
         self.rect.translate(dx, dy)
@@ -917,8 +1121,8 @@ class NoteAnnotation(Annotation):
         group.setToolTip(f"{self.author} · {self.created}\n{self.full_text()}")
         return group
 
-    def apply_to_page(self, page, font_ctx) -> None:
-        annot = page.add_text_annot(fitz.Point(self.x, self.y), self.full_text(), icon="Note")
+    def apply_to_page(self, page, font_ctx, pl=UPRIGHT) -> None:
+        annot = page.add_text_annot(pl.rect((self.x, self.y, self.x + self.SIZE, self.y + self.SIZE)).tl, self.full_text(), icon="Note")
         try:
             annot.set_colors(stroke=qcolor_to_fitz(self.color))
             annot.set_info(title=self.author)
@@ -1001,8 +1205,13 @@ class ToolState:
         self.note_color = QColor("#ffd23f")
         self.pen_width = 3.0
         self.pen_opacity = 1.0
-        self.font_size = 20.0
+        self.font_size = 12.0
         self.font_family = "Arial"
+        self.text_bg = None              # QColor | None — metin kutusunun zemini
+        self.text_border = None          # QColor | None
+        self.text_bold = False
+        self.text_italic = False
+        self.text_align = "left"         # "left" | "center" | "right"
         self.edit_force_ocr = False      # Metin Düzenle: gerçek metin olsa da OCR kullan
         self.edit_mode = "line"          # "line" | "block"
         self.hl_thickness = 14.0
@@ -1107,6 +1316,37 @@ class MoveAnnotationCommand(_AnnotationCommandBase):
         self._notify()
 
 
+class TextStateCommand(_AnnotationCommandBase):
+    """Metin kutusunun yazısını / biçimini / boyutunu değiştirir. Aynı özelliğin art arda
+    değişimi (ör. punto okuna basılı tutmak) tek geri alma adımında birleşir."""
+
+    def __init__(self, session, page, ann: "TextAnnotation", new_state: dict, on_change=None,
+                 label="Metni Düzenle", merge_key: str = ""):
+        super().__init__(session, page, on_change, label)
+        self.ann = ann
+        self.old = ann.snapshot()
+        self.new = new_state
+        self.merge_key = merge_key
+
+    def id(self):
+        return 7301 if self.merge_key else -1
+
+    def mergeWith(self, other):
+        if not isinstance(other, TextStateCommand) or other.ann is not self.ann \
+                or other.merge_key != self.merge_key:
+            return False
+        self.new = other.new
+        return True
+
+    def redo(self):
+        self.ann.restore(self.new)
+        self._notify()
+
+    def undo(self):
+        self.ann.restore(self.old)
+        self._notify()
+
+
 class ResizeAnnotationCommand(_AnnotationCommandBase):
     def __init__(self, session, page, ann: Annotation, old_rect: QRectF, new_rect: QRectF,
                  on_change=None, label="Yeniden Boyutlandır"):
@@ -1122,6 +1362,201 @@ class ResizeAnnotationCommand(_AnnotationCommandBase):
     def undo(self):
         self.ann.set_rect(self.old_rect)
         self._notify()
+
+
+class ImageTransformCommand(_AnnotationCommandBase):
+    """Resim işaretini 90° döndürür / ters çevirir (geri alınabilir)."""
+
+    LABELS = {"cw": "Resmi Döndür", "ccw": "Resmi Döndür", "180": "Resmi Döndür",
+              "flip_h": "Resmi Yatay Çevir", "flip_v": "Resmi Dikey Çevir"}
+
+    def __init__(self, session, page, ann: "ImageAnnotation", op: str, on_change=None):
+        super().__init__(session, page, on_change, self.LABELS.get(op, "Resmi Döndür"))
+        self.ann = ann
+        self._old = (ann.image_bytes, QRectF(ann.rect))
+        self._new = ann.transformed(op)
+
+    def redo(self):
+        self.ann.restore_image(*self._new)
+        self._notify()
+
+    def undo(self):
+        self.ann.restore_image(*self._old)
+        self._notify()
+
+
+class RotatePagesCommand(QUndoCommand):
+    """Bir ya da çok sayfayı 90°'nin katları kadar döndürür (toplu işlem tek adımda geri alınır)."""
+
+    def __init__(self, session: "DocumentSession", pages: List[int], delta: int,
+                 on_done: Optional[Callable[[], None]] = None):
+        n = len(pages)
+        super().__init__("Sayfayı Döndür" if n == 1 else f"{n} Sayfayı Döndür")
+        self.session = session
+        self.pages = list(pages)
+        self.delta = int(delta)
+        self.on_done = on_done
+
+    def _apply(self, delta: int):
+        pdf = self.session.pdf
+        for idx in self.pages:
+            pdf.rotate_page(idx, delta)
+            self.session.rotations[idx] = pdf.page_rotation(idx)
+        if self.on_done:
+            self.on_done()
+
+    def redo(self):
+        self._apply(self.delta)
+
+    def undo(self):
+        self._apply(-self.delta)
+
+
+class _PageStructureCommand(QUndoCommand):
+    """Sayfa yapısını değiştiren komutların ortak tabanı. `on_done(eşleme)` her redo/undo sonrası
+    çağrılır; eşleme[yeni_sayfa] = eski sayfa (ya da yeni eklenmişse None)."""
+
+    def __init__(self, session: "DocumentSession", label: str, on_done=None):
+        super().__init__(label)
+        self.session = session
+        self.on_done = on_done
+
+    def _finish(self, mapping: List[Optional[int]]):
+        if self.on_done:
+            self.on_done(mapping)
+
+
+class PagesReorderCommand(_PageStructureCommand):
+    """Sayfaları yeniden sıralar. `order[i]` = yeni i. konuma gelen eski sayfa."""
+
+    def __init__(self, session, order: List[int], on_done=None, label="Sayfaları Taşı"):
+        super().__init__(session, label, on_done)
+        self.order = list(order)
+
+    def _apply(self, order: List[int]):
+        s = self.session
+        anns, rots = s.page_state()
+        s.pdf.reorder_pages(order)
+        s.set_page_state([anns[o] for o in order], [rots[o] for o in order])
+        self._finish(list(order))
+
+    def redo(self):
+        self._apply(self.order)
+
+    def undo(self):
+        inv = [0] * len(self.order)
+        for new, old in enumerate(self.order):
+            inv[old] = new
+        self._apply(inv)
+
+
+class PagesDeleteCommand(_PageStructureCommand):
+    """Sayfaları siler; geri alınınca sayfalar (içerik + işaretler + döndürme) yerine konur."""
+
+    def __init__(self, session, pages: List[int], on_done=None):
+        self.pages = sorted(set(pages))
+        super().__init__(session, "Sayfayı Sil" if len(self.pages) == 1 else f"{len(self.pages)} Sayfayı Sil",
+                         on_done)
+        self._saved = None
+        self._saved_anns: List[list] = []
+        self._saved_rots: List[int] = []
+
+    def _close_saved(self):
+        if self._saved is not None:
+            try:
+                self._saved.close()
+            except Exception:
+                pass
+            self._saved = None
+
+    def redo(self):
+        s = self.session
+        pdf = s.pdf
+        n = pdf.page_count
+        gone = set(self.pages)
+        anns, rots = s.page_state()
+        self._close_saved()
+        self._saved = pdf.snapshot_pages(self.pages)
+        self._saved_anns = [anns[p] for p in self.pages]
+        self._saved_rots = [rots[p] for p in self.pages]
+        pdf.delete_pages(self.pages)
+        kept = [i for i in range(n) if i not in gone]
+        s.set_page_state([anns[i] for i in kept], [rots[i] for i in kept])
+        self._finish(kept)
+
+    def undo(self):
+        s = self.session
+        pdf = s.pdf
+        anns, rots = s.page_state()
+        slot = {p: k for k, p in enumerate(self.pages)}
+        for k, p in enumerate(self.pages):                 # artan sırayla: konumlar doğru oturur
+            pdf.insert_snapshot(self._saved, k, p)
+        total = len(anns) + len(self.pages)
+        new_anns, new_rots, mapping, cur = [], [], [], 0
+        for i in range(total):
+            if i in slot:
+                new_anns.append(self._saved_anns[slot[i]])
+                new_rots.append(self._saved_rots[slot[i]])
+                mapping.append(None)
+            else:
+                new_anns.append(anns[cur])
+                new_rots.append(rots[cur])
+                mapping.append(cur)
+                cur += 1
+        s.set_page_state(new_anns, new_rots)
+        self._finish(mapping)
+
+    def __del__(self):
+        self._close_saved()
+
+
+class PagesAddCommand(_PageStructureCommand):
+    """Her seçili sayfanın ardına bir kopya ("dup") ya da boş sayfa ("blank") ekler."""
+
+    def __init__(self, session, pages: List[int], kind: str, on_done=None):
+        self.pages = sorted(set(pages))
+        self.kind = kind
+        n = len(self.pages)
+        what = "Sayfayı Kopyala" if kind == "dup" else "Boş Sayfa Ekle"
+        super().__init__(session, what if n == 1 else f"{n} Sayfa: {what}", on_done)
+        self.new_positions = [p + k + 1 for k, p in enumerate(self.pages)]
+        self._before: Optional[Tuple[list, list]] = None
+
+    def redo(self):
+        s = self.session
+        pdf = s.pdf
+        n = pdf.page_count
+        anns, rots = s.page_state()
+        self._before = (anns, rots)
+        for k, p in enumerate(self.pages):
+            at = p + k
+            if self.kind == "dup":
+                pdf.copy_page_after(at)
+            else:
+                w, h = pdf.page_size(at)
+                pdf.insert_blank_page(at + 1, w, h)
+        src = set(self.pages)
+        new_anns, new_rots, mapping = [], [], []
+        for i in range(n):
+            new_anns.append(anns[i])
+            new_rots.append(rots[i])
+            mapping.append(i)
+            if i in src:
+                new_anns.append(copy.deepcopy(anns[i]) if self.kind == "dup" else [])
+                new_rots.append(rots[i] if self.kind == "dup" else 0)
+                mapping.append(None)
+        s.set_page_state(new_anns, new_rots)
+        self._finish(mapping)
+
+    def undo(self):
+        s = self.session
+        pdf = s.pdf
+        total = pdf.page_count
+        pdf.delete_pages(self.new_positions)
+        if self._before is not None:
+            s.set_page_state(*self._before)
+        added = set(self.new_positions)
+        self._finish([i for i in range(total) if i not in added])
 
 
 class ZOrderCommand(_AnnotationCommandBase):
@@ -1201,43 +1636,6 @@ class CropPagesCommand(QUndoCommand):
         if self.on_done:
             self.on_done()
 
-
-class PageStructureCommand(QUndoCommand):
-    """Sayfa yapısı işlemi (sil / ekle / çoğalt / taşı / döndür) için geri alınabilir komut.
-
-    `do_doc()` ve `undo_doc()` belgeyi (PDFDocument) değiştirir; `after_ann` işlem sonrası işaret sözlüğüdür
-    (sayfa -> işaret listesi), işlem öncesi sözlük kurucuda saklanır. Geri alma sırası ters (LIFO) olduğundan
-    aralarındaki işaret komutları önce geri alınır ve liste nesneleri tutarlı kalır. `after_rot`/`before_rot`:
-    oturumun sayfa döndürme kaydı. `on_change(session, hedef_sayfa)` arayüzü tazeler."""
-
-    def __init__(self, session: "DocumentSession", label: str, do_doc: Callable[[], None],
-                 undo_doc: Callable[[], None], after_ann: Dict[int, list],
-                 on_change: Optional[Callable[["DocumentSession", int], None]] = None,
-                 target_after: int = 0, target_before: int = 0,
-                 after_rot: Optional[Dict[int, int]] = None):
-        super().__init__(label)
-        self.session = session
-        self.do_doc, self.undo_doc = do_doc, undo_doc
-        self.before_ann = dict(session.annotations)
-        self.after_ann = dict(after_ann)
-        self.before_rot = dict(session.rotations)
-        self.after_rot = dict(session.rotations if after_rot is None else after_rot)
-        self.on_change = on_change
-        self.target_after, self.target_before = target_after, target_before
-
-    def redo(self):
-        self.do_doc()
-        self.session.annotations = dict(self.after_ann)
-        self.session.rotations = dict(self.after_rot)
-        if self.on_change:
-            self.on_change(self.session, self.target_after)
-
-    def undo(self):
-        self.undo_doc()
-        self.session.annotations = dict(self.before_ann)
-        self.session.rotations = dict(self.before_rot)
-        if self.on_change:
-            self.on_change(self.session, self.target_before)
 
 
 class DocContentCommand(QUndoCommand):
@@ -1390,6 +1788,17 @@ class DocumentSession:
         self.number_counter: Optional[int] = None     # None = henüz başlamadı
         self.dirty = False
         self.rotations: Dict[int, int] = {}            # sayfa -> ek döndürme (derece, 90'ın katı)
+        self.pinned = False                            # sabitlenmiş sekme (solda, dar, kapatma düğmesiz)
+
+    def page_state(self) -> Tuple[List[list], List[int]]:
+        """Sayfa sırasıyla işaret listeleri ve döndürmeler (sayfa yapısı komutları için)."""
+        n = self.pdf.page_count
+        return ([self.annotations.get(i, []) for i in range(n)], [self.rotations.get(i, 0) for i in range(n)])
+
+    def set_page_state(self, anns: List[list], rots: List[int]) -> None:
+        self.annotations = {i: lst for i, lst in enumerate(anns)}
+        self.rotations = {i: r for i, r in enumerate(rots) if r}
+        self.current_page = max(0, min(self.current_page, len(anns) - 1))
 
     def close(self):
         """Dosya kilitlenmelerini önlemek için PyMuPDF belgesini açıkça

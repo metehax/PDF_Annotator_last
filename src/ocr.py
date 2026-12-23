@@ -154,7 +154,8 @@ def _span_color(c: int) -> Tuple[int, int, int]:
     return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
 
 
-def _parse_dict(data: dict, from_ocr: bool):
+def _parse_dict(data: dict, from_ocr: bool, matrix=None):
+    """matrix: sayfanın rotation_matrix'i — kutular GÖRÜNEN koordinatla döner."""
     lines: List[TextItem] = []
     blocks: List[TextItem] = []
     for b in data.get("blocks", []):
@@ -166,7 +167,8 @@ def _parse_dict(data: dict, from_ocr: bool):
             text = "".join(sp.get("text", "") for sp in spans).strip()
             if not text:
                 continue
-            x0, y0, x1, y1 = ln["bbox"]
+            box = fitz.Rect(ln["bbox"])
+            x0, y0, x1, y1 = tuple(box * matrix if matrix is not None else box)
             if from_ocr:
                 size = max(4.0, (y1 - y0) / 1.0)
                 color, font = None, ""
@@ -192,13 +194,13 @@ def extract_items(page: "fitz.Page", tessdata: Optional[str], language: str,
     katmanı varsa onu kullanır (font/punto/renk dahil); yoksa ya da
     ``force_ocr`` ise OCR uygular. Sonuç: {"source", "lines", "blocks"}."""
     if not force_ocr and page.get_text("text").strip():
-        lines, blocks = _parse_dict(page.get_text("dict"), from_ocr=False)
+        lines, blocks = _parse_dict(page.get_text("dict"), False, page.rotation_matrix)
         return {"source": "native", "lines": lines, "blocks": blocks}
     if tessdata is None:
         raise OcrUnavailable(setup_message())
     tp = page.get_textpage_ocr(flags=fitz.TEXT_PRESERVE_WHITESPACE, language=language,
                                dpi=dpi, full=True, tessdata=tessdata)
-    lines, blocks = _parse_dict(page.get_text("dict", textpage=tp), from_ocr=True)
+    lines, blocks = _parse_dict(page.get_text("dict", textpage=tp), True, page.rotation_matrix)
     return {"source": "ocr", "lines": lines, "blocks": blocks}
 
 

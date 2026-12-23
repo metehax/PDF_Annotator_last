@@ -42,10 +42,10 @@ class WorkspaceMixin:
         return dlg
 
     def apply_theme_pref(self, pref: str):
-        """pref: "light" | "dark" | "" (sistem)."""
-        pref = pref if pref in ("light", "dark") else ""
-        self.settings.setValue("theme", pref)
-        self.dark_mode = (pref == "dark") if pref else ui_theme.system_prefers_dark()
+        """pref: "light" | "dark" | "system"."""
+        pref = pref if pref in ("light", "dark") else "system"
+        self.settings.setValue("uiTheme", pref)
+        self.dark_mode = ui_theme.wants_dark(pref)
         self._apply_style()
 
     # -- açılış denetimleri ------------------------------------------------------
@@ -110,7 +110,7 @@ class WorkspaceMixin:
 
     def shutdown_background(self) -> None:
         """Kapanışta: zamanlayıcıları durdurur, havuzdaki işleri bekler (çıkışta iş parçacığı çökmesini önler)."""
-        for name in ("_recovery_timer", "_thumb_timer", "_diff_timer", "_page_bar_timer"):
+        for name in ("_recovery_timer", "_thumb_timer", "_autosave_timer"):
             t = getattr(self, name, None)
             if t is not None:
                 try:
@@ -118,7 +118,6 @@ class WorkspaceMixin:
                 except RuntimeError:
                     pass
         self.cleanup_drag_files()                       # sürükleme için hazırlanan geçici kopyalar
-        self._diff_token = getattr(self, "_diff_token", 0) + 1       # bayat sonuçlar elenir
         QThreadPool.globalInstance().waitForDone(3000)
 
     # -- otomatik kurtarma: yazma ------------------------------------------------

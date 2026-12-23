@@ -11,7 +11,6 @@ import os
 from pdf_engine import IMAGE_EXTS
 
 
-CANVAS_TOP_INSET = 66      # araç kapsülü için çizim alanının üstünde bırakılan boşluk (px)
 RECENT_MAX = 8
 PALETTE_RECENT_MAX = 5
 
@@ -57,32 +56,29 @@ _IMG_PATTERNS = " ".join("*" + e for e in IMAGE_EXTS)
 OPEN_FILTER = (f"PDF ve Resimler (*.pdf {_IMG_PATTERNS});;PDF (*.pdf);;"
                f"Resimler ({_IMG_PATTERNS})")
 
-# (anahtar, ad, ikon, açıklama) — None: araç rayında ayraç
+# (anahtar, ad, ikon, açıklama, arama kutusunda bulunması için eş anlamlılar)
 TOOLS = [
-    ("select", "Seç", "select", "İşaretleri seç, taşı ve boyutlandır"),
-    None,
-    ("text", "Metin", "text", "Sayfaya yazı ekle"),
-    ("edit", "Metin Düzenle", "edit_text", "Sayfadaki mevcut metni değiştir"),
-    None,
-    ("ink", "Kalem", "ink", "Serbest çizim"),
-    ("highlight", "Fosforlu", "highlight", "Satırları vurgula"),
-    ("line", "Çizgi / Ok", "line", "Çizgi ya da ok çiz"),
-    ("rect", "Dörtgen", "rect", "Dörtgen çiz"),
-    ("oval", "Oval", "oval", "Oval çiz"),
-    None,
-    ("redact", "Gizle (Sansür)", "redact", "Kaydedince altındaki metin ve resim PDF'ten KALICI silinir"),
-    ("blur", "Bulanıklaştır", "blur", "Bir alanı bulanıklaştır ya da mozaikle (kalıcı)"),
-    ("image", "Resim", "image", "Sayfaya resim yerleştir"),
-    ("number", "Numarala", "number", "Sıra numarası koy"),
-    ("stamp", "Damga", "stamp", "Hazır ya da kendi damganızı basın"),
-    ("sign", "İmza", "sign", "Kayıtlı elektronik imzanızı tek tıkla basın"),
-    ("note", "Yapışkan Not", "note", "Sayfaya not ekle; Yorumlar panelinde görünür"),
-    ("copytext", "Metin Seç", "text_select", "Alan sürükleyip metni kopyala (taranmışsa OCR otomatik)"),
-    ("crop", "Kırp / Yakala", "crop", "Bir alanı görsel olarak yakala"),
-    ("form", "Form Alanı", "form", "Doldurulabilir form alanı oluştur (metin, onay, liste, tarih…)"),
+    ("select", "Seç", "select", "İşaretleri seç, taşı ve boyutlandır", ""),
+    ("copytext", "Metin seç", "text_select", "Alan sürükleyip metni kopyala (taranmışsa OCR otomatik)", "kopyala panoya ocr"),
+    ("text", "Yeni yazı", "text", "Sayfaya yazı ekle", "metin ekle yaz"),
+    ("edit", "Var olanı düzenle", "edit_text", "Sayfadaki mevcut yazıyı değiştir", "metin düzenle yazıyı değiştir"),
+    ("ink", "Kalem", "ink", "Serbest çizim", "çiz karala"),
+    ("line", "Çizgi / ok", "line", "Çizgi ya da ok çiz", "çiz"),
+    ("rect", "Dörtgen", "rect", "Dörtgen çiz", "çiz şekil kutu kare"),
+    ("oval", "Oval", "oval", "Oval çiz", "çiz şekil daire"),
+    ("highlight", "Vurgula", "highlight", "Satırları fosforlu kalemle vurgula", "fosforlu"),
+    ("redact", "Karart", "redact", "Kaydedince altındaki metin ve resim KALICI silinir", "gizle sansürle"),
+    ("blur", "Bulanıklaştır", "blur", "Bir alanı bulanıklaştır ya da mozaikle (kalıcı)", "gizle mozaik buzla"),
+    ("image", "Resim", "image", "Sayfaya resim yerleştir", "ekle fotoğraf logo"),
+    ("stamp", "Damga", "stamp", "Hazır ya da kendi damganızı basın", "ekle kaşe"),
+    ("sign", "İmza", "sign", "Kayıtlı elektronik imzanızı tek tıkla basın", "ekle"),
+    ("note", "Yapışkan not", "note", "Sayfaya not ekle; Yorumlar panelinde görünür", "ekle yorum"),
+    ("number", "Numara", "number", "Sıra numarası koy", "ekle numarala balon"),
+    ("form", "Form alanı", "form", "Doldurulabilir form alanı oluştur (metin, onay, liste, tarih…)", "ekle"),
+    ("crop", "Alanı resim olarak al", "crop", "Bir alanı görsel olarak yakala; sayfa değişmez", "kırp yakala ekran görüntüsü"),
 ]
 
-TOOL_NAMES = {t[0]: t[1] for t in TOOLS if t}
+TOOL_NAMES = {t[0]: t[1] for t in TOOLS}
 
 # Tek harfli araç kısayolları (yazı yazılan alanlarda devreye girmez)
 TOOL_KEYS = {"select": "V", "text": "T", "edit": "E", "ink": "P", "highlight": "H", "line": "L",
@@ -90,6 +86,29 @@ TOOL_KEYS = {"select": "V", "text": "T", "edit": "E", "ink": "P", "highlight": "
              "blur": "B", "note": "M", "form": "F", "sign": "G", "copytext": "K"}
 
 APP_ID = "PDFAnnotator.Belge"
+
+CANVAS_BOTTOM_INSET = 88   # araç çubuğu için çizim alanının altında bırakılan boşluk (px)
+# Alt çubuktaki düğmeler: (anahtar, ad, simge, araçlar). Birden çok aracı olan düğmenin çeşitleri özellik
+# çubuğunun başında, "add" grubununkiler açılan menüde görünür.
+TOOL_GROUPS = [
+    ("select", "Seç", "select", ("select", "copytext")),
+    ("text", "Yazı", "text", ("text", "edit")),
+    ("draw", "Çiz", "ink", ("ink", "line", "rect", "oval")),
+    ("mark", "Vurgula", "highlight", ("highlight",)),
+    ("hide", "Gizle", "redact", ("redact", "blur")),
+    ("add", "Ekle", "plus", ("image", "stamp", "sign", "note", "number", "form", "crop")),
+]
+TOOL_GROUP_OF = {k: g[0] for g in TOOL_GROUPS for k in g[3]}
+# Arama kutusu boşken en üstte görünen komutlar
+FREQUENT = ["Kaydet", "Aç", "Birleştir", "Sayfaları toplu döndür", "Kişisel verileri bul ve karart (KVKK)",
+            "Sayfa numarası, üstbilgi ve altbilgi", "OCR (metin tanıma)", "Parola koruması", "Yazdır"]
+TEXT_COLORS = [("Siyah", "#000000"), ("Lacivert", "#1d3557"), ("Kırmızı", "#d62828"), ("Mavi", "#1565c0"),
+               ("Yeşil", "#2e7d32"), ("Turuncu", "#e65100"), ("Mor", "#6a1b9a"), ("Gri", "#616161"),
+               ("Beyaz", "#ffffff")]
+TEXT_BACKGROUNDS = [("Beyaz", "#ffffff"), ("Sarı", "#ffee66"), ("Pembe", "#f799d1"), ("Yeşil", "#7bed66"),
+                    ("Mavi", "#a8d8ff"), ("Turuncu", "#ffc48a"), ("Mor", "#d9c2ff"), ("Kırmızı", "#ff9b9b"),
+                    ("Gri", "#e0e0e0")]
+
 
 class _OpenCancelled(Exception):
     """Kullanıcı parola sorusunu iptal etti."""

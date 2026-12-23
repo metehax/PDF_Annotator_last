@@ -17,6 +17,7 @@ from typing import List, Tuple
 
 import pymupdf as fitz
 
+from models import upright_page
 from pdf_engine import text_width
 
 POSITIONS = ("sol", "orta", "sağ")
@@ -76,27 +77,31 @@ def apply_header_footer(doc: "fitz.Document", cfg: HeadFootConfig, font_ctx, fil
     count = len(pages)
     for order, idx in enumerate(pages):
         page = doc[idx]
-        vis = page.rect                       # görünen (döndürülmüş) alan
-        rot = page.rotation
-        for row, y_kind in ((cfg.header, "top"), (cfg.footer, "bottom")):
-            for col, raw in enumerate(row):
-                text = resolve(raw, cfg, order, count, filename)
-                if not text.strip():
-                    continue
-                tw = text_width(text, font_ctx, cfg.font_size)
-                if col == 0:
-                    x = cfg.margin
-                elif col == 1:
-                    x = (vis.width - tw) / 2
+        with upright_page(page) as pl:
+            _draw_page(page, pl, cfg, font_ctx, order, count, filename)
+
+
+def _draw_page(page, pl, cfg: HeadFootConfig, font_ctx, order: int, count: int, filename: str) -> None:
+    vis = pl.visible                      # görünen (döndürülmüş) alan
+    for row, y_kind in ((cfg.header, "top"), (cfg.footer, "bottom")):
+        for col, raw in enumerate(row):
+            text = resolve(raw, cfg, order, count, filename)
+            if not text.strip():
+                continue
+            tw = text_width(text, font_ctx, cfg.font_size)
+            if col == 0:
+                x = cfg.margin
+            elif col == 1:
+                x = (vis.width - tw) / 2
+            else:
+                x = vis.width - cfg.margin - tw
+            y = cfg.margin + cfg.font_size * 0.8 if y_kind == "top" else vis.height - cfg.margin
+            pt = pl.pt(x, y)
+            kw = dict(fontsize=cfg.font_size, color=cfg.color, rotate=pl.rot)
+            try:
+                if font_ctx is not None:
+                    page.insert_text(pt, text, fontname=font_ctx[0], fontfile=font_ctx[1], **kw)
                 else:
-                    x = vis.width - cfg.margin - tw
-                y = cfg.margin + cfg.font_size * 0.8 if y_kind == "top" else vis.height - cfg.margin
-                pt = fitz.Point(x, y) * page.derotation_matrix + page.cropbox_position
-                kw = dict(fontsize=cfg.font_size, color=cfg.color, rotate=rot)
-                try:
-                    if font_ctx is not None:
-                        page.insert_text(pt, text, fontname=font_ctx[0], fontfile=font_ctx[1], **kw)
-                    else:
-                        page.insert_text(pt, text, fontname="helv", **kw)
-                except Exception:
-                    pass
+                    page.insert_text(pt, text, fontname="helv", **kw)
+            except Exception:
+                pass

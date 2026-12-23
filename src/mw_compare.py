@@ -8,12 +8,7 @@ MainWindow bu mixin'i miras alır; yöntemler `self` üzerinden ana pencerenin d
 
 from __future__ import annotations
 
-import os
-
-
-
-import textdiff
-from ui.ocrdialog import _OcrTask
+from PySide6.QtCore import QTimer
 
 
 class CompareMixin:
@@ -21,103 +16,118 @@ class CompareMixin:
     # Karşılaştırma modu
     # =====================================================================
     def toggle_compare_mode(self, checked):
-        self.status.reset()
-        self.canvas_stack.setCurrentIndex(1 if checked else 0)
-        # karşılaştırmada araç kapsülü anlamsız (araçlar pasif, "numara" mavi kalıyordu): gizle
-        self.capsule.setVisible(not checked and self.active_session is not None)
-        for key, b in self._tool_buttons:
-            if checked:
-                b.setEnabled(key == "number")
-            else:
-                b.setEnabled(self.active_session is not None)
-        if checked:
-            if self.state.tool != "number":
-                self._select_tool("number", dict(self._tool_buttons)["number"])
-            self.pane_left.refresh_sessions()
-            self.pane_right.refresh_sessions()
-            if len(self.sessions) > 1 and self.pane_right.combo.count() > 1:
-                self.pane_right.combo.setCurrentIndex(1)
-            self._schedule_diff()
+        if getattr(self, "_compare_sync", False):
+            return
+        s = self.active_session
+        if checked and s is not None:
+            other = next((t for t in self._mru + self.sessions if t is not s and t in self.sessions), s)
+            self._open_compare(s, other)
         else:
-            self._select_tool("select", self.btn_select)
-            self._cancel_diff()
-        self._update_prop_bar()
-        self._place_floating()
+            self._close_compare()
 
-    # -- metin farkı (iki sürüm) ---------------------------------------------
-    def compare_documents(self):
-        """Karşılaştırma modunu açar ve sol/sağ belgelerin metin farkını çıkarır."""
-        if not self.act_compare.isChecked():
-            self.act_compare.setChecked(True)
-            self.toggle_compare_mode(True)
-        self._run_diff()
 
-    def _schedule_diff(self):
-        if not self.act_compare.isChecked():
+    # -- orta: normal görünüm / karşılaştırma ---------------------------------
+    def _views(self):
+        """Tüm belge görünümleri; self.view bunlardan etkin olanıdır."""
+        return [self.main_view, self.pane_left.view, self.pane_right.view]
+
+    def _panes(self):
+        return [self.pane_left, self.pane_right]
+
+    def _comparing(self) -> bool:
+        return self.act_compare.isChecked()
+
+    def _sync_other_views(self, s):
+        """Aynı belgeyi gösteren etkin olmayan görünümleri sayfa yapısı değişince günceller."""
+        for v in self._views():
+            if v is not self.view and v._session is s:
+                v._ensure_document(s, self.night_mode)
+                v._schedule_render(0)
+        for pane in self._panes():
+            pane.refresh_label()
+
+    # =====================================================================
+    # Karşılaştırma modu
+    # =====================================================================
+    def _set_compare_checked(self, on):
+        self._compare_sync = True                # toggled sinyali bizi yeniden çağırmasın
+        self.act_compare.setChecked(on)
+        self._compare_sync = False
+
+    def _open_compare(self, left, right, focus=0):
+        """İki belgeyi yan yana açar (ya da açık panellerdeki belgeleri değiştirir)."""
+        if self._overview():
+            self._gallery_on = self._pagegrid_on = self._desk_on = False
+            self._show_center()
+        self._finish_text_edit()
+        self.view.scene_obj.clearSelection()
+        fresh = self.canvas_stack.currentIndex() != 1
+        self._set_compare_checked(True)
+        self.canvas_stack.setCurrentIndex(1)
+        self._layout_overlays()
+        self._hover_page = -1
+        for pane, s in zip(self._panes(), (left, right)):
+            if pane.session is not s:
+                pane.view.show_page(s, s.current_page, invert=self.night_mode)
+        self.view = self.main_view                       # etkinleştirme her durumda çalışsın
+        self._activate_pane(self._panes()[focus])
+        for pane in self._panes():
+            pane.refresh_sessions()
+        if fresh:
+            def fit():                                   # genişlik, yerleşim oturunca bellidir
+                if self._comparing():
+                    for pane in self._panes():
+                        pane.view.fit_width()
+            QTimer.singleShot(0, fit)
+        self._layout_overlays()
+
+    def _close_compare(self):
+        self._finish_text_edit()
+        self.view.scene_obj.clearSelection()
+        self._set_compare_checked(False)
+        self.view = self.main_view
+        self._pair_pending = None
+        for pane in self._panes():
+            pane.view.render_page(None, None)
+        self.canvas_stack.setCurrentIndex(0)
+        s = self.active_session
+        if s is not None:
+            self.goto_page(s.current_page)
+            self._refresh_form_overlay()
+        self._sync_zoom_slider()
+        self._refresh_number_label()
+        self._layout_overlays()
+
+    def _activate_pane(self, pane):
+        """Araçların, kısayolların ve panellerin çalışacağı paneli seçer (kaydırma yerinde kalır)."""
+        if pane.view is self.view:
             return
-        self._cancel_diff()
-        self._diff_timer.start()
-
-    def _cancel_diff(self):
-        self._diff_timer.stop()
-        self._diff_token += 1
-        if self._diff_task is not None:
-            self._diff_task.cancel()
-            self._diff_task = None
-        self._diff = None
-        self.pane_left.set_marks({})
-        self.pane_right.set_marks({})
-
-    def _run_diff(self):
-        self._cancel_diff()
-        sa, sb = self.pane_left.session, self.pane_right.session
-        if sa is None or sb is None or sa is sb:
-            self.diff_panel.set_message("Metin farkı için sol ve sağ panelde iki FARKLI belge seçin "
-                                        "(örn. eski ve yeni sürüm).")
+        self._finish_text_edit()
+        self._close_form_editor()
+        self.view.scene_obj.clearSelection()
+        self.view = pane.view
+        for p in self._panes():
+            p.set_active(p is pane)
+        s = pane.session
+        if s is None:
             return
-        token = self._diff_token
-        ignore_case = self.diff_panel.ignore_case
-        self.diff_panel.set_busy()
+        s.current_page = pane.page
+        if s is not self.active_session:
+            self.switch_session(self.sessions.index(s), scroll=False)
+        else:
+            self._after_page_change(pane.page)
+            self._refresh_form_overlay()
+        self._sync_zoom_slider()
 
-        def job(progress, cancelled):
-            return textdiff.compare(sa.pdf, sb.pdf, ignore_case=ignore_case, check=cancelled,
-                                    progress=progress)
-
-        task = _OcrTask(job)
-        task.signals.progress.connect(lambda d, t: token == self._diff_token
-                                      and self.diff_panel.set_busy(d, t))
-        task.signals.done.connect(lambda res: self._on_diff_done(token, res))
-        task.signals.failed.connect(lambda msg: token == self._diff_token and
-                                    self.diff_panel.set_message(f"Karşılaştırma yapılamadı: {msg}"))
-        self._diff_task = task
-        self.threadpool.start(task)
-
-    def _on_diff_done(self, token: int, res):
-        if token != self._diff_token or res.cancelled:
+    def _on_pane_session(self, pane, s):
+        if s not in self.sessions:
             return
-        self._diff_task = None
-        self._diff = res
-        sa, sb = self.pane_left.session, self.pane_right.session
-        self.diff_panel.set_names(*(os.path.basename(x.path) if x is not None and x.path else "" for x in (sa, sb)))
-        self.diff_panel.show_result(res)
-        self._apply_diff_marks()
+        self._activate_pane(pane)
+        self._finish_text_edit()
+        self.view.show_page(s, s.current_page, invert=self.night_mode)
+        self.switch_session(self.sessions.index(s))
+        self.view.fit_width()
 
-    def _apply_diff_marks(self):
-        if self._diff is None or self._diff.error:
-            return
-        left: dict = {}
-        right: dict = {}
-        for c in self.diff_panel.visible_changes():
-            for page, r in c.a_rects:
-                left.setdefault(page, []).append((*r, "del"))
-            for page, r in c.b_rects:
-                right.setdefault(page, []).append((*r, "add"))
-        self.pane_left.set_marks(left)
-        self.pane_right.set_marks(right)
-
-    def _goto_change(self, c):
-        fa, fb = c.focus_a(), c.focus_b()
-        if fa:
-            self.pane_left.goto(fa[0], fa[1])
-        if fb:
-            self.pane_right.goto(fb[0], fb[1])
+    def _on_pane_step(self, pane, step):
+        self._activate_pane(pane)
+        self.goto_page(pane.page + step)

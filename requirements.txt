@@ -1,5 +1,6 @@
-PySide6>=6.5
-PyMuPDF>=1.24
+# Denenmiş sürümler. PyMuPDF 2.x'te davranış değişiyor; yükseltmeden önce bütün testleri koşun.
+PySide6==6.12.0
+PyMuPDF==1.28.2
 Pillow>=10.0
 pyhanko>=0.25
 pdf2docx>=0.5.8

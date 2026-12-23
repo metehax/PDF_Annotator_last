@@ -1,4 +1,4 @@
-PDF Annotator (PDF İşaretleme Aracı)
+Tuval (eski adıyla PDF Annotator)
 
 PDF ve resimler için işaretleme, düzenleme, OCR, filigran, karşılaştırma, form, imza ve
 dönüştürme aracı. Belgeleriniz bilgisayarınızdan çıkmaz.

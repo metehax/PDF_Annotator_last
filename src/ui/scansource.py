@@ -9,14 +9,14 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget,
 )
-from PySide6.QtCore import QSize, Qt
 
-from ui.icons import icon
-
+import appinfo
 import pdfops
+from ui.icons import icon
 
 SOURCES = ("files", "phone", "doc")
 
@@ -88,6 +88,7 @@ class ScanSourceDialog(QDialog):
         )
         for c in cards:
             v.addWidget(c)
+        cards[1].setVisible(not appinfo.KURUMSAL)
         self.r_doc.setEnabled(page_count > 0)
         if page_count <= 0:
             cards[2].setEnabled(False)

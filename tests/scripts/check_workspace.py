@@ -231,11 +231,11 @@ check("kurtarma açıldı, 7 dk: zamanlayıcı aralığı", ws.recovery_enabled(
 check("süre 1–10 aralığı", (dlg.sp_min.minimum(), dlg.sp_min.maximum()) == (1, 10))
 # tema
 dlg.cb_theme.setCurrentIndex(dlg.cb_theme.findData("dark"))
-check("tema koyu: ayar + pencere", w.settings.value("theme") == "dark" and w.dark_mode is True)
+check("tema koyu: ayar + pencere", w.settings.value("uiTheme") == "dark" and w.dark_mode is True)
 dlg.cb_theme.setCurrentIndex(dlg.cb_theme.findData("light"))
-check("tema açık", w.settings.value("theme") == "light" and w.dark_mode is False)
-dlg.cb_theme.setCurrentIndex(dlg.cb_theme.findData(""))
-check("tema sistem: ayar boş", str(w.settings.value("theme", "") or "") == "")
+check("tema açık", w.settings.value("uiTheme") == "light" and w.dark_mode is False)
+dlg.cb_theme.setCurrentIndex(dlg.cb_theme.findData("system"))
+check("tema sistem", w.settings.value("uiTheme") == "system")
 # son klasör
 dlg.chk_last.setChecked(False)
 check("son klasör kutusu -> ayar", ws.remember_last() is False)

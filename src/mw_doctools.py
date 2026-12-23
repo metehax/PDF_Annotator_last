@@ -24,7 +24,6 @@ from ui.docdialogs import CompressDialog, DocInfoDialog, PasswordDialog, Securit
 from ui.a11y import A11yDialog
 from ui.convert import ConvertDialog
 from ui.flatten import FlattenDialog
-from ui.share import ShareDialog
 from ui.imgpdf import ImagesPdfDialog
 from ui.scanner import ScanDialog, pdf_sources
 from ui.kvkk import KvkkDialog
@@ -191,6 +190,7 @@ class DocToolsMixin:
             dlg.raise_()
             dlg.activateWindow()
             return dlg
+        from ui.share import ShareDialog              # kurumsal pakette yoktur
         dlg = self._share_dialog = ShareDialog(self)
         dlg.show()
         return dlg
@@ -416,10 +416,7 @@ class DocToolsMixin:
             return
 
         def done():
-            self._mark_dirty()
-            self._build_thumbnails()
-            self.view.show_page(s, s.current_page, invert=self.night_mode)
-            self.refresh_layers_panel()
+            self._win(s)._after_layout_change(s)
 
         s.undo_stack.push(CropPagesCommand(s, crops, on_done=done))
         self.toasts.show(f"{len(crops)} sayfa kırpıldı (Ctrl+Z ile geri alınır)")

@@ -54,7 +54,7 @@ class _GizmoHandle(QGraphicsRectItem):
         self.role = role
         self.overlay = overlay
         self.setBrush(QBrush(QColor("#ffffff")))
-        self.setPen(QPen(QColor("#3a86ff"), 1.4))
+        self.setPen(QPen(QColor("#0e8a7e"), 1.4))
         self.setZValue(1001)
         self.setCursor(QCursor(_CURSOR_FOR_ROLE.get(role, Qt.CursorShape.SizeAllCursor)))
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
@@ -100,7 +100,7 @@ class SelectionGizmo(QGraphicsObject):
         self.setZValue(999)
 
         self.outline = QGraphicsRectItem(self)
-        self.outline.setPen(QPen(QColor("#3a86ff"), 1.2, Qt.PenStyle.DashLine))
+        self.outline.setPen(QPen(QColor("#0e8a7e"), 1.2, Qt.PenStyle.DashLine))
         self.outline.setBrush(QBrush(Qt.BrushStyle.NoBrush))
         self.outline.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, False)
 

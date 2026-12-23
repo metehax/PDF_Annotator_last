@@ -1,4 +1,4 @@
-﻿"""
+"""
 workflow.py
 ===========
 Görsel iş akışı çekirdeği (arayüzsüz): adım zinciri, şablon kütüphanesi, çalıştırıcı, rapor.

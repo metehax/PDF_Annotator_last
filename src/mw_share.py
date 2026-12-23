@@ -16,7 +16,7 @@ from typing import Callable, List, Optional
 
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
-import qrshare
+import pdfops
 import sharing
 
 SHARE_TMP = "PDF Annotator paylasim"
@@ -62,10 +62,10 @@ class ShareMixin:
             return None
         try:
             if self._is_original_current(s):
-                dest = qrshare.unique_path(folder.path, self._stem(s) + ".pdf")
+                dest = pdfops.unique_path(os.path.join(folder.path, self._stem(s) + ".pdf"))
                 shutil.copy2(s.path, dest)
             else:
-                dest = self._export_copy(s, qrshare.unique_path(folder.path, self._stem(s) + "_isaretli.pdf"))
+                dest = self._export_copy(s, pdfops.unique_path(os.path.join(folder.path, self._stem(s) + "_isaretli.pdf")))
         except Exception as ex:
             QMessageBox.critical(self, "Hata", f"Bulut klasörüne kaydedilemedi:\n{ex}")
             return None

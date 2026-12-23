@@ -22,7 +22,7 @@ version_info = VSVersionInfo(
             StringStruct("FileVersion", appinfo.VERSION),
             StringStruct("InternalName", appinfo.APP_NAME),
             StringStruct("OriginalFilename", appinfo.APP_NAME + ".exe"),
-            StringStruct("ProductName", appinfo.APP_NAME),
+            StringStruct("ProductName", appinfo.APP_TITLE),
             StringStruct("ProductVersion", appinfo.VERSION),
         ])]),
         VarFileInfo([VarStruct("Translation", [0x041F, 1200])]),
@@ -31,11 +31,15 @@ version_info = VSVersionInfo(
 datas = [
     (os.path.join(ROOT, "resources", "tessdata"), "tessdata"),
     (os.path.join(ROOT, "resources", "fonts"), "fonts"),
+    (os.path.join(SRC, "ui", "tuval.ico"), "ui"),
 ]
+KURUMSAL = appinfo.KURUMSAL                 # build.bat kurumsal: QR aktarımı ve internet tüneli pakete girmez
+YASAK = ["qrshare", "ui.share", "segno"]
 datas += collect_data_files("pdf2docx")
 datas += collect_data_files("pyhanko")
 datas += collect_data_files("pyhanko_certvalidator")
-datas += collect_data_files("segno")
+if not KURUMSAL:
+    datas += collect_data_files("segno")
 datas += collect_data_files("openpyxl")
 
 # serbest iş parçacıklı/abi3t Python'da eklentiler (cryptography _rust vb.) python3t.dll ister; PyInstaller bulmaz
@@ -45,9 +49,9 @@ for _n in ("python3t.dll",):
     if os.path.exists(_p):
         binaries.append((_p, "."))
 
-hiddenimports = ["pdf2docx", "pyhanko", "segno", "openpyxl", "cv2", "pymupdf", "fitz", "numpy", "PIL",
+hiddenimports = ["pdf2docx", "pyhanko", "openpyxl", "cv2", "pymupdf", "fitz", "numpy", "PIL",
                  "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork"]
-for pkg in ("pyhanko", "pyhanko_certvalidator", "pdf2docx", "openpyxl", "segno"):
+for pkg in ("pyhanko", "pyhanko_certvalidator", "pdf2docx", "openpyxl", *(() if KURUMSAL else ("segno",))):
     hiddenimports += collect_submodules(pkg)
 # uygulama modülleri açıkça içe aktarılmayanlar (ör. selftest) de gelsin
 hiddenimports += ["selftest", "appinfo"] + collect_submodules("ui")
@@ -55,6 +59,10 @@ hiddenimports += ["selftest", "appinfo"] + collect_submodules("ui")
 excludes = ["pymupdf.layout", "pymupdf4llm", "onnxruntime", "tkinter", "matplotlib", "pytest", "_pytest", "pyflakes", "IPython", "notebook", "unittest",
             "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick",
             "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts", "PySide6.QtDataVisualization"]
+
+if KURUMSAL:
+    excludes += YASAK
+    hiddenimports = [m for m in hiddenimports if m not in YASAK]
 
 a = Analysis([os.path.join(SRC, "main_window.py")], pathex=[SRC], binaries=binaries, hookspath=[os.path.join(HERE, "pyi_hooks")], datas=datas, hiddenimports=hiddenimports,
              excludes=excludes, noarchive=False)

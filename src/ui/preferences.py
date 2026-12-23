@@ -22,14 +22,14 @@ import appinfo
 import workspace
 from ui.icons import icon
 
-THEMES = (("", "Sistem"), ("light", "Açık"), ("dark", "Koyu"))
+THEMES = (("light", "Açık"), ("dark", "Koyu"), ("system", "Sistem"))
 TAB_WIDTHS = (("compact", "Dar"), ("normal", "Orta"), ("wide", "Geniş"))
 TAB_CHARS = {"compact": 18, "normal": 30, "wide": 46}      # sekme başlığında en çok görünen harf sayısı
 
 CATEGORIES = ("Genel", "Görünüm", "Çalışma klasörü", "Tarama", "Telefon aktarımı", "Güncelleme", "Kısayollar")
 # komut paletinde aranabilen ayarlar: (başlık, kategori)
 SEARCH_ENTRIES = (
-    ("Tema (açık / koyu)", "Görünüm"), ("Düğmelerde yazı göster", "Görünüm"), ("Sekme genişliği", "Görünüm"),
+    ("Tema (açık / koyu)", "Görünüm"), ("Sekme şeridini göster", "Görünüm"), ("Sekme genişliği", "Görünüm"),
     ("Çalışma klasörü", "Çalışma klasörü"), ("Otomatik kurtarma", "Çalışma klasörü"),
     ("Çıktıları çalışma klasörüne kaydet", "Çalışma klasörü"),
     ("Son kullanılan klasörü hatırla", "Genel"), ("Birlikte aç listesi", "Genel"),
@@ -37,6 +37,10 @@ SEARCH_ENTRIES = (
     ("Telefon aktarımı boşta süresi / boyut sınırı / PIN", "Telefon aktarımı"),
     ("Güncellemeleri denetle", "Güncelleme"), ("Klavye kısayolları", "Kısayollar"),
 )
+
+
+HIDDEN = ("Telefon aktarımı", "Güncelleme") if appinfo.KURUMSAL else ()        # kurumsal sürümde olmayan özellikler
+SEARCH_ENTRIES = tuple(e for e in SEARCH_ENTRIES if e[1] not in HIDDEN)
 
 
 def _section(text: str) -> QLabel:
@@ -85,6 +89,7 @@ class PreferencesDialog(QDialog):
             build(v)
             v.addStretch(1)
             self.nav.addItem(name)
+            self.nav.item(self.nav.count() - 1).setHidden(name in HIDDEN)
             self.stack.addWidget(page)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.setCurrentRow(0)
@@ -153,9 +158,9 @@ class PreferencesDialog(QDialog):
         self.chk_motion.setChecked(workspace.reduce_motion())
         self.chk_motion.toggled.connect(workspace.set_reduce_motion)
         v.addWidget(self.chk_motion)
-        self.chk_labels = QCheckBox("Düğmelerde yazı göster")
-        self.chk_labels.toggled.connect(self._look_changed)
-        v.addWidget(self.chk_labels)
+        self.chk_tabs = QCheckBox("Sekme şeridini göster (kapalıyken belgeler tuvalde ve üstteki ad menüsünde)")
+        self.chk_tabs.toggled.connect(self._tabs_changed)
+        v.addWidget(self.chk_tabs)
         row = QHBoxLayout()
         row.addWidget(QLabel("Sekme genişliği"))
         self.cb_tabw = QComboBox()
@@ -292,9 +297,8 @@ class PreferencesDialog(QDialog):
         self.sp_min.setValue(workspace.recovery_minutes())
         self.sp_min.setEnabled(self.chk_rec.isChecked())
         st = self._main.settings
-        cur = str(st.value("theme", "") or "")
-        self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(cur if cur in ("light", "dark") else "")))
-        self.chk_labels.setChecked(str(st.value("ui/button_labels", "false")).lower() == "true")
+        self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(str(st.value("uiTheme", "light") or "light"))))
+        self.chk_tabs.setChecked(self._main.act_tabs.isChecked())
         self.cb_tabw.setCurrentIndex(max(0, self.cb_tabw.findData(str(st.value("ui/tab_width", "normal") or "normal"))))
         self.chk_last.setChecked(workspace.remember_last())
         from mw_update import auto_enabled
@@ -382,9 +386,9 @@ class PreferencesDialog(QDialog):
     def _look_changed(self, *_):
         if self._loading:
             return
-        st = self._main.settings
-        st.setValue("ui/button_labels", self.chk_labels.isChecked())
-        st.setValue("ui/tab_width", self.cb_tabw.currentData())
-        hook = getattr(self._main, "apply_view_prefs", None)
-        if hook:
-            hook()
+        self._main.settings.setValue("ui/tab_width", self.cb_tabw.currentData())
+        self._main.refresh_doc_tabs()
+
+    def _tabs_changed(self, on: bool):
+        if not self._loading:
+            self._main.act_tabs.setChecked(on)

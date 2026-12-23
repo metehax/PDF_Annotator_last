@@ -1,4 +1,4 @@
-"""app.ico üretir: ui/icons.py içindeki "app" SVG simgesini vurgu renkli yuvarlak kare üstüne çizer."""
+"""app.ico üretir: ui/icons.py içindeki Tuval logosunu standart boyutlarda çizer."""
 import os
 import sys
 
@@ -7,26 +7,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QGuiApplication, QImage, QPainter
-from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+from PySide6.QtGui import QGuiApplication
 
 from ui import icons
 
 
 def render(size):
-    img = QImage(size, size, QImage.Format.Format_ARGB32)
-    img.fill(Qt.GlobalColor.transparent)
-    p = QPainter(img)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QBrush(QColor("#2f6fed")))
-    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.22, size * 0.22)
-    r = QSvgRenderer(icons.svg_bytes("app", "#ffffff", 1.75))
-    m = size * 0.2
-    r.render(p, QRectF(m, m, size - 2 * m, size - 2 * m))
-    p.end()
-    return img
+    return icons.logo_pixmap(size)
 
 
 def main():

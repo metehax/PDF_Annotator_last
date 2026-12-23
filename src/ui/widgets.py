@@ -6,11 +6,11 @@ Tema ile uyumlu küçük, yeniden kullanılabilir arayüz parçaları.
 
 from __future__ import annotations
 
-from typing import Callable
-
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QLabel, QStyle, QStyledItemDelegate
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QColorDialog, QGridLayout, QMenu, QStyle, QStyledItemDelegate, QToolButton, QWidget, QWidgetAction,
+)
 
 from ui import theme
 
@@ -18,32 +18,68 @@ THUMB_ROLE = Qt.ItemDataRole.UserRole + 2     # QPixmap (yoksa boş kâğıt çi
 THUMB_ASPECT_ROLE = Qt.ItemDataRole.UserRole + 3  # yükseklik / genişlik
 
 
-class StatusMessage(QLabel):
-    """Durum çubuğu metni: `setText` ile yazılan mesaj kısa süre (`timeout_ms`) görünür, sonra `default()` metnine
-    döner (bayat "Tüm belgeler kapatıldı." gibi mesajlar kalmasın). `reset()` hemen varsayılana döner."""
+def swatch_icon(color, size: int = 20) -> QIcon:
+    """Renk karesi; color None ise 'yok' (çapraz çizgili boş kare)."""
+    pm = QPixmap(size * 2, size * 2)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    r = QRectF(1, 1, size - 2, size - 2)
+    p.setPen(QPen(theme.qcolor("border_strong"), 1))
+    p.setBrush(QColor("#ffffff") if color is None else QColor(color))
+    p.drawRoundedRect(r, 4, 4)
+    if color is None:
+        p.setPen(QPen(QColor("#e63946"), 1.6))
+        p.drawLine(r.bottomLeft(), r.topRight())
+    p.end()
+    return QIcon(pm)
 
-    def __init__(self, default: Callable[[], str], timeout_ms: int = 6000, parent=None):
-        super().__init__(default(), parent)
-        self._default = default
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.setInterval(timeout_ms)
-        self._timer.timeout.connect(self.reset)
 
-    def setText(self, text: str) -> None:
-        super().setText(text)
-        if text and text != self._default():
-            self._timer.start()
-        else:
-            self._timer.stop()
+class SwatchButton(QToolButton):
+    """Hazır renkler + 'Özel…' menüsü açan renk düğmesi. allow_none: 'Yok' seçeneği de sunar."""
 
-    def reset(self) -> None:
-        self._timer.stop()
-        super().setText(self._default())
+    picked = Signal(object)        # QColor | None
 
-    @property
-    def transient_active(self) -> bool:
-        return self._timer.isActive()
+    def __init__(self, presets, color=None, allow_none: bool = False, tooltip: str = "", parent=None):
+        super().__init__(parent)
+        self.setObjectName("swatchBtn")
+        self.setToolTip(tooltip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setIconSize(QSize(20, 20))
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self)
+        body = QWidget()
+        grid = QGridLayout(body)
+        grid.setContentsMargins(4, 4, 4, 4)
+        grid.setSpacing(3)
+        for i, (name, c) in enumerate(([("Yok", None)] if allow_none else []) + list(presets)):
+            b = QToolButton()
+            b.setObjectName("swatchBtn")
+            b.setIcon(swatch_icon(c))
+            b.setIconSize(QSize(20, 20))
+            b.setToolTip(name)
+            b.clicked.connect(lambda _=False, c=c: (menu.close(), self._pick(QColor(c) if c else None)))
+            grid.addWidget(b, i // 5, i % 5)
+        act = QWidgetAction(menu)
+        act.setDefaultWidget(body)
+        menu.addAction(act)
+        menu.addAction("Özel renk…", self._custom)
+        self.setMenu(menu)
+        self.set_color(color)
+
+    def set_color(self, color) -> None:
+        self._color = QColor(color) if color is not None else None
+        self.setIcon(swatch_icon(self._color))
+
+    def _pick(self, color) -> None:
+        self.set_color(color)
+        self.picked.emit(color)
+
+    def _custom(self) -> None:
+        c = QColorDialog.getColor(self._color or QColor("#ffffff"), self.window(), "Renk seç")
+        if c.isValid():
+            self._pick(c)
 
 
 class ThumbnailDelegate(QStyledItemDelegate):

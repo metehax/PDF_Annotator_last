@@ -30,6 +30,7 @@ class FormsMixin:
         self._form_fields = fields
         if hasattr(self, "forms_panel"):
             self.forms_panel.set_fields(fields)
+            self.side.set_available("forms", bool(fields))
         self._refresh_form_overlay()
 
     def _refresh_form_overlay(self):
@@ -44,8 +45,11 @@ class FormsMixin:
     def _form_hit(self, page, x, y):
         return forms.field_at(getattr(self, "_form_fields", []), page, x, y) is not None
 
-    def _forms_changed(self, pages):
-        s = self.active_session
+    def _forms_changed(self, pages, s=None):
+        s = s or self.active_session
+        if s is not None and self._win(s) is not self:
+            self._win(s)._forms_changed(pages, s)
+            return
         if not s:
             return
         for p in pages:
@@ -54,13 +58,15 @@ class FormsMixin:
         self._refresh_forms()
         for p in pages:
             if 0 <= p < s.pdf.page_count:
-                self.view.refresh_page(p)
+                for v in self._views():
+                    if v._session is s:
+                        v.refresh_page(p)
 
     def _push_form_values(self, values, label="Form Doldur"):
         s = self.active_session
         if not s:
             return
-        s.undo_stack.push(FormValuesCommand(s, values, on_done=self._forms_changed, label=label))
+        s.undo_stack.push(FormValuesCommand(s, values, on_done=lambda p: self._forms_changed(p, s), label=label))
 
     def on_form_field_clicked(self, page, pt):
         f = forms.field_at(self._form_fields, page, pt.x(), pt.y())
@@ -180,7 +186,7 @@ class FormsMixin:
                 return
         if kind == "radio":
             self._last_radio_group = spec["name"]
-        s.undo_stack.push(FormFieldCommand(s, page, None, spec, on_done=self._forms_changed,
+        s.undo_stack.push(FormFieldCommand(s, page, None, spec, on_done=lambda p: self._forms_changed(p, s),
                                            label=f"{forms.KIND_NAMES[kind]} ekle"))
         self.toasts.show(f"'{spec['name']}' alanı eklendi. Doldurmak için Seç aracıyla tıklayın.")
 
@@ -207,7 +213,7 @@ class FormsMixin:
             if users:
                 self.toasts.show(f"Not: {', '.join(users)} formülü eski adı ({old['name']}) kullanıyor; "
                                  "özelliklerinden kaynakları güncelleyin.")
-        s.undo_stack.push(FormFieldCommand(s, f.page, old, new, on_done=self._forms_changed,
+        s.undo_stack.push(FormFieldCommand(s, f.page, old, new, on_done=lambda p: self._forms_changed(p, s),
                                            label="Form alanını değiştir"))
 
     def delete_form_field(self, f):
@@ -220,7 +226,7 @@ class FormsMixin:
             return
         if old["kind"] == "radio":
             old["value"] = old["on_state"] if f.checked else "Off"
-        s.undo_stack.push(FormFieldCommand(s, f.page, old, None, on_done=self._forms_changed,
+        s.undo_stack.push(FormFieldCommand(s, f.page, old, None, on_done=lambda p: self._forms_changed(p, s),
                                            label="Form alanını sil"))
         self.toasts.show(f"'{f.name}' alanı silindi (Ctrl+Z ile geri alınır).")
 
@@ -231,7 +237,7 @@ class FormsMixin:
         if not self._form_fields:
             self.toasts.show("Bu belgede form alanı yok.")
             return
-        s.undo_stack.push(FormValuesCommand(s, reset=True, on_done=self._forms_changed,
+        s.undo_stack.push(FormValuesCommand(s, reset=True, on_done=lambda p: self._forms_changed(p, s),
                                             label="Formu Sıfırla"))
         self.toasts.show("Form sıfırlandı (Ctrl+Z ile geri alınır).")
 

@@ -6,21 +6,23 @@
   #define AppGuid "8E5C7A41-3B9D-4F26-A1C0-6D2B94E7F315"
 #endif
 #define AppName "PDF Annotator"
+; Görünen ad Tuval; exe, klasör ve AppId eski kurulumlar güncellenebilsin diye aynı kalır
+#define AppTitle "Tuval"
 #define AppExe "PDF Annotator.exe"
 
 [Setup]
 AppId={{{#AppGuid}}
-AppName={#AppName}
+AppName={#AppTitle}
 AppVersion={#AppVersion}
-AppVerName={#AppName} {#AppVersion}
-AppPublisher={#AppName}
+AppVerName={#AppTitle} {#AppVersion}
+AppPublisher=PDF Annotator
 DefaultDirName={autopf}\{#AppName}
-DefaultGroupName={#AppName}
+DefaultGroupName={#AppTitle}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UninstallDisplayIcon={app}\{#AppExe}
-UninstallDisplayName={#AppName}
+UninstallDisplayName={#AppTitle}
 SetupIconFile=app.ico
 OutputDir=..\dist
 OutputBaseFilename=PDF-Annotator-Setup-{#AppVersion}
@@ -40,19 +42,25 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
-Name: "assoc"; Description: "PDF ve resim dosyaları için ""Birlikte aç"" listesine {#AppName} ekle"; Flags: unchecked
+Name: "assoc"; Description: "PDF ve resim dosyaları için ""Birlikte aç"" listesine {#AppTitle} ekle"; Flags: unchecked
 
 [Files]
 Source: "..\dist\{#AppName}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "selftest.txt"
 ; VC++ çalışma zamanı: PyInstaller DLL'leri getirir; yine de gerekirse vc_redist.x64.exe'yi build klasörüne koyun
 Source: "..\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist
 
+[InstallDelete]
+; 1.x'in eski adlı kısayolları ve eski sürümün artık kullanılmayan dosyaları
+Type: files; Name: "{autoprograms}\PDF Annotator.lnk"
+Type: files; Name: "{autodesktop}\PDF Annotator.lnk"
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autoprograms}\{#AppTitle}"; Filename: "{app}\{#AppExe}"
+Name: "{autodesktop}\{#AppTitle}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-Root: HKA; Subkey: "Software\Classes\PDFAnnotator.Belge"; ValueType: string; ValueData: "PDF İşaretleme Aracı belgesi"; Flags: uninsdeletekey; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\PDFAnnotator.Belge"; ValueType: string; ValueData: "Tuval belgesi"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\PDFAnnotator.Belge\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\PDFAnnotator.Belge\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: none; ValueName: "PDFAnnotator.Belge"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
@@ -62,7 +70,7 @@ Root: HKA; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: none; Va
 
 [Run]
 Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Visual C++ çalışma zamanı kuruluyor..."; Flags: skipifdoesntexist; Check: NeedVcRedist
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppTitle}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 function NeedVcRedist: Boolean;

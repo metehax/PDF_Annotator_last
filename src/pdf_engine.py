@@ -36,7 +36,8 @@ from PySide6.QtGui import QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from models import (
-    Annotation, BlurAnnotation, RedactionAnnotation, WatermarkConfig, qcolor_to_fitz,
+    Annotation, BlurAnnotation, RedactionAnnotation, UPRIGHT, WatermarkConfig, qcolor_to_fitz,
+    upright_page,
 )
 
 LRU_CACHE_SIZE = 10          # Render önbelleğinde tutulacak azami sayfa sayısı
@@ -307,6 +308,36 @@ class PasswordRequired(Exception):
 # ---------------------------------------------------------------------------
 # PDF belgesi sarmalayıcı
 # ---------------------------------------------------------------------------
+def burn_annotations(tmp: "fitz.Document", annotations_by_page: Dict[int, List[Annotation]], font_ctx) -> None:
+    """İşaretleri verilen belgeye (çalışma kopyası) kalıcı olarak işler."""
+    for pidx, anns in annotations_by_page.items():
+        if not anns:
+            continue
+        page = tmp[pidx]
+        redactions = [a for a in anns if isinstance(a, RedactionAnnotation)]
+        blurs = [a for a in anns if isinstance(a, BlurAnnotation)]
+        others = [a for a in anns if not isinstance(a, (RedactionAnnotation, BlurAnnotation))]
+        with upright_page(page) as pl:
+            for r in redactions:
+                r.apply_to_page(page, font_ctx, pl)
+            if redactions:
+                page.apply_redactions()
+                for r in redactions:                 # etiket: altındaki içerik silindikten sonra yazılır
+                    r.draw_label(page, font_ctx, pl)
+            if blurs:
+                # önce hepsinin bulanık görüntüsü hazırlanır, sonra alttaki içerik silinir
+                for b in blurs:
+                    b.prepare(page, pl)
+                for b in blurs:
+                    if b.erase_rect() is not None:
+                        page.add_redact_annot(b.erase_rect(), fill=False)
+                page.apply_redactions()
+                for b in blurs:
+                    b.apply_to_page(page, font_ctx, pl)
+            for a in others:
+                a.apply_to_page(page, font_ctx, pl)
+
+
 class PDFDocument:
     """PyMuPDF belgesini sarar: render (LRU önbellekli + asenkron), metin
     çıkarımı / arama / içindekiler, dışa aktarım ve sayfa yönetimi."""
@@ -457,15 +488,20 @@ class PDFDocument:
                     if block.get("type", 0) != 0:
                         continue
                     for line in block.get("lines", []):
-                        rects.append(fitz.Rect(line["bbox"]))
+                        rects.append(fitz.Rect(line["bbox"]) * page.rotation_matrix)     # görünen koordinat
             self._lines_cache[index] = rects
         return self._lines_cache[index]
+
+    @staticmethod
+    def _search(page, query: str) -> List["fitz.Rect"]:
+        """Eşleşmeler GÖRÜNEN (döndürülmüş) sayfa koordinatında."""
+        return [fitz.Rect(r) * page.rotation_matrix for r in page.search_for(query)]
 
     def search_page(self, index: int, query: str) -> List["fitz.Rect"]:
         if not query:
             return []
         with self.lock:
-            return list(self.doc[index].search_for(query))
+            return self._search(self.doc[index], query)
 
     def search_document(self, query: str) -> Dict[int, List["fitz.Rect"]]:
         results: Dict[int, List["fitz.Rect"]] = {}
@@ -473,7 +509,7 @@ class PDFDocument:
             return results
         with self.lock:
             for i in range(self.doc.page_count):
-                hits = self.doc[i].search_for(query)
+                hits = self._search(self.doc[i], query)
                 if hits:
                     results[i] = list(hits)
         return results
@@ -543,6 +579,40 @@ class PDFDocument:
     def move_page(self, frm: int, to: int):
         with self.lock:
             self.doc.move_page(frm, to)
+        self._invalidate()
+
+    # -- toplu sayfa yapısı (geri alınabilir komutlar için) ----------------------------
+    def reorder_pages(self, order: List[int]):
+        """`order[i]` = yeni i. konuma gelecek ESKİ sayfa numarası (bir permütasyon)."""
+        with self.lock:
+            self.doc.select(list(order))
+        self._invalidate()
+
+    def delete_pages(self, pages: List[int]):
+        with self.lock:
+            for p in sorted(set(pages), reverse=True):
+                self.doc.delete_page(p)
+        self._invalidate()
+
+    def snapshot_pages(self, pages: List[int]) -> "fitz.Document":
+        """Verilen sayfaların (silinip geri getirilebilmesi için) bağımsız bir kopyasını döndürür."""
+        tmp = fitz.open()
+        with self.lock:
+            for p in pages:
+                tmp.insert_pdf(self.doc, from_page=p, to_page=p)
+        return tmp
+
+    def insert_snapshot(self, snap: "fitz.Document", k: int, at: int):
+        """`snap`ın k. sayfasını belgenin `at` konumuna geri koyar."""
+        with self.lock:
+            self.doc.insert_pdf(snap, from_page=k, to_page=k, start_at=at)
+        self._invalidate()
+
+    def copy_page_after(self, index: int):
+        """Sayfanın bağımsız (tam) kopyasını hemen ardına ekler."""
+        with self.lock:
+            n = self.doc.page_count
+            self.doc.fullcopy_page(index, to=index + 1 if index + 1 < n else -1)
         self._invalidate()
 
     def rotate_page(self, index: int, delta_degrees: int):
@@ -629,30 +699,7 @@ class PDFDocument:
     def _annotated_copy(self, annotations_by_page: Dict[int, List[Annotation]], font_ctx) -> "fitz.Document":
         with self.lock:
             tmp = fitz.open("pdf", self.doc.write())
-        for pidx, anns in annotations_by_page.items():
-            if not anns:
-                continue
-            page = tmp[pidx]
-            redactions = [a for a in anns if isinstance(a, RedactionAnnotation)]
-            blurs = [a for a in anns if isinstance(a, BlurAnnotation)]
-            others = [a for a in anns if not isinstance(a, (RedactionAnnotation, BlurAnnotation))]
-            for r in redactions:
-                r.apply_to_page(page, font_ctx)
-            if redactions:
-                page.apply_redactions()
-                for r in redactions:                 # etiket: altındaki içerik silindikten sonra yazılır
-                    r.draw_label(page, font_ctx)
-            if blurs:
-                # önce hepsinin bulanık görüntüsü hazırlanır, sonra alttaki içerik silinir
-                for b in blurs:
-                    b.prepare(page)
-                for b in blurs:
-                    page.add_redact_annot(b.erase_rect(), fill=False)
-                page.apply_redactions()
-                for b in blurs:
-                    b.apply_to_page(page, font_ctx)
-            for a in others:
-                a.apply_to_page(page, font_ctx)
+        burn_annotations(tmp, annotations_by_page, font_ctx)
         return tmp
 
     def export_pdf(self, out_path: str, annotations_by_page, font_ctx,
@@ -726,14 +773,16 @@ def _item_base_size(config: WatermarkConfig, page_rect: "fitz.Rect",
     return w, w * ar
 
 
-def _draw_watermark_item(page: "fitz.Page", config: WatermarkConfig, font_ctx, cx: float, cy: float) -> None:
+def _draw_watermark_item(page: "fitz.Page", config: WatermarkConfig, font_ctx, cx: float, cy: float,
+                         pl=UPRIGHT) -> None:
     if config.mode == "text":
         if not config.text:
             return
         color = qcolor_to_fitz(config.color)
         tw = text_width(config.text, font_ctx, config.font_size)
-        baseline = fitz.Point(cx - tw / 2, cy + config.font_size * 0.35)
-        morph = (fitz.Point(cx, cy), fitz.Matrix(config.rotation))
+        c = pl.pt(cx, cy)
+        baseline = fitz.Point(c.x - tw / 2, c.y + config.font_size * 0.35)
+        morph = (c, fitz.Matrix(config.rotation + pl.rot))
         kwargs = dict(fontsize=config.font_size, color=color,
                       fill_opacity=config.opacity, morph=morph)
         try:
@@ -751,18 +800,18 @@ def _draw_watermark_item(page: "fitz.Page", config: WatermarkConfig, font_ctx, c
         stream = bake_opacity_into_image(rotated, config.opacity)
         img = QImage()
         img.loadFromData(stream)
-        base_w, _base_h = _item_base_size(config, page.rect, font_ctx)
+        base_w, _base_h = _item_base_size(config, pl.visible or page.rect, font_ctx)
         ar = (img.height() / img.width()) if img.width() else 1.0
         rw, rh = base_w, base_w * ar
-        rect = fitz.Rect(cx - rw / 2, cy - rh / 2, cx + rw / 2, cy + rh / 2)
+        rect = pl.rect((cx - rw / 2, cy - rh / 2, cx + rw / 2, cy + rh / 2))
         try:
-            page.insert_image(rect, stream=stream, keep_proportion=False, overlay=True)
+            page.insert_image(rect, stream=stream, keep_proportion=False, overlay=True, rotate=pl.rot)
         except Exception as ex:
             _log_skip("filigran resmi", ex)
 
 
-def _draw_tiled_watermark(page: "fitz.Page", config: WatermarkConfig, font_ctx) -> None:
-    rect = page.rect
+def _draw_tiled_watermark(page: "fitz.Page", config: WatermarkConfig, font_ctx, pl=UPRIGHT) -> None:
+    rect = pl.visible or page.rect
     bw, bh = _item_base_size(config, rect, font_ctx)
     step_x = max(bw * config.tile_spacing, 20.0)
     step_y = max(bh * config.tile_spacing, 20.0)
@@ -772,7 +821,7 @@ def _draw_tiled_watermark(page: "fitz.Page", config: WatermarkConfig, font_ctx) 
         offset = (step_x / 2) if (row % 2) else 0.0
         x = offset
         while x < rect.width + step_x:
-            _draw_watermark_item(page, config, font_ctx, x, y)
+            _draw_watermark_item(page, config, font_ctx, x, y, pl)
             x += step_x
         y += step_y
         row += 1
@@ -783,11 +832,12 @@ def apply_watermark_to_pages(doc: "fitz.Document", config: WatermarkConfig, font
     for idx in page_indices:
         if 0 <= idx < doc.page_count:
             page = doc[idx]
-            if config.layout == "tiled":
-                _draw_tiled_watermark(page, config, font_ctx)
-            else:
-                rect = page.rect
-                _draw_watermark_item(page, config, font_ctx, rect.width / 2, rect.height / 2)
+            with upright_page(page) as pl:
+                if config.layout == "tiled":
+                    _draw_tiled_watermark(page, config, font_ctx, pl)
+                else:
+                    rect = pl.visible
+                    _draw_watermark_item(page, config, font_ctx, rect.width / 2, rect.height / 2, pl)
 
 
 def apply_watermark_to_document(doc: "fitz.Document", config: WatermarkConfig, font_ctx,

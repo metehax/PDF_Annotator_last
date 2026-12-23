@@ -5,6 +5,7 @@ Sayfa araçları pencereleri:
 
 * HeadFootDialog   — sayfa numarası / üstbilgi / altbilgi / Bates numaralandırma
 * CropPagesDialog  — sayfaları kenar boşluğuna göre kırpma
+* RotatePagesDialog — toplu sayfa döndürme (yön + sayfa kapsamı)
 """
 
 from __future__ import annotations
@@ -137,12 +138,10 @@ class HeadFootDialog(QDialog):
         (self.rb_range if initial.scope == "range" else self.rb_all).setChecked(True)
         self.from_spin = QSpinBox()
         self.to_spin = QSpinBox()
-        for sp, v in ((self.from_spin, initial.page_start), (self.to_spin, initial.page_end)):
+        for sp, v in ((self.from_spin, initial.page_start), (self.to_spin, initial.page_end if initial.scope == "range" else page_count)):
             sp.setRange(1, max(1, page_count))
             sp.setValue(min(max(1, v), max(1, page_count)))
             sp.valueChanged.connect(self._update_preview)
-        if initial.scope != "range":
-            self.to_spin.setValue(max(1, page_count))
         scope_row.addWidget(self.rb_all)
         scope_row.addWidget(self.rb_range)
         scope_row.addWidget(self.from_spin)
@@ -388,3 +387,83 @@ class CropPagesDialog(QDialog):
         if self._w - l - r < 20 or self._h - t - b < 20:
             return
         super().accept()
+
+
+class RotatePagesDialog(QDialog):
+    """Toplu sayfa döndürme: yön + kapsam (bu sayfa / seçili / tümü / tek / çift / aralık).
+    angle() → delta derece (90, -90, 180); pages() → 0 tabanlı liste."""
+
+    def __init__(self, page_count: int, current: int, selected=(), parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Sayfaları döndür")
+        self.setMinimumWidth(380)
+        self._count, self._cur = page_count, current
+        self._selected = sorted(set(selected)) if len(set(selected)) > 1 else []
+        root = QVBoxLayout(self)
+        root.addWidget(_hint("Seçtiğiniz sayfaların hepsi tek adımda döndürülür; Ctrl+Z hepsini geri alır."))
+
+        grp = QGroupBox("Yön")
+        g = QHBoxLayout(grp)
+        self.rb_cw = QRadioButton("90° saat yönünde")
+        self.rb_ccw = QRadioButton("90° tersine")
+        self.rb_180 = QRadioButton("180°")
+        self.rb_cw.setChecked(True)
+        for rb in (self.rb_cw, self.rb_ccw, self.rb_180):
+            g.addWidget(rb)
+        root.addWidget(grp)
+
+        grp2 = QGroupBox("Sayfalar")
+        v = QVBoxLayout(grp2)
+        self.rb_cur = QRadioButton(f"Bu sayfa ({current + 1})")
+        self.rb_sel = QRadioButton(f"Seçili sayfalar ({len(self._selected)})")
+        self.rb_all = QRadioButton("Tüm sayfalar")
+        self.rb_odd = QRadioButton("Tek sayfalar (1, 3, 5…)")
+        self.rb_even = QRadioButton("Çift sayfalar (2, 4, 6…)")
+        self.rb_rng = QRadioButton("Aralık:")
+        self.rng = QLineEdit()
+        self.rng.setPlaceholderText("örn. 2-10, 15")
+        self.rng.textEdited.connect(lambda _t: self.rb_rng.setChecked(True))
+        for rb in (self.rb_cur, self.rb_sel, self.rb_all, self.rb_odd, self.rb_even):
+            v.addWidget(rb)
+        row = QHBoxLayout()
+        row.addWidget(self.rb_rng)
+        row.addWidget(self.rng, 1)
+        v.addLayout(row)
+        root.addWidget(grp2)
+        self.rb_sel.setVisible(bool(self._selected))
+        (self.rb_sel if self._selected else self.rb_all).setChecked(True)
+
+        self.err = QLabel("")
+        self.err.setStyleSheet("color:#c62828;")
+        root.addWidget(self.err)
+        bb = QDialogButtonBox()
+        ok = bb.addButton("Döndür", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok.setObjectName("primary")
+        bb.addButton("Vazgeç", QDialogButtonBox.ButtonRole.RejectRole)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        root.addWidget(bb)
+
+    def angle(self) -> int:
+        return 90 if self.rb_cw.isChecked() else (-90 if self.rb_ccw.isChecked() else 180)
+
+    def pages(self):
+        n = self._count
+        if self.rb_cur.isChecked():
+            return [self._cur]
+        if self.rb_sel.isChecked():
+            return list(self._selected)
+        if self.rb_all.isChecked():
+            return list(range(n))
+        if self.rb_odd.isChecked():
+            return list(range(0, n, 2))
+        if self.rb_even.isChecked():
+            return list(range(1, n, 2))
+        from ui.savedlg import parse_pages
+        return parse_pages(self.rng.text(), n) or []
+
+    def _ok(self):
+        if not self.pages():
+            self.err.setText("Geçerli bir sayfa seçimi yazın.")
+            return
+        self.accept()

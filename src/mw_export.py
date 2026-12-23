@@ -66,10 +66,11 @@ class ExportMixin:
         self._drag_dirs = []
 
     def save_document(self):
-        """Ctrl+S: PDF bulunduğu dosyanın üzerine yazılır; resim açıldıysa resim olarak kaydedilir."""
-        s = self.active_session
-        if s:
-            self.save_in_place(s)
+        """Ctrl+S: PDF açık dosyanın üzerine yazılır; resim açıldıysa resim olarak kaydedilir."""
+        if self._desk_on:
+            self._save_sessions(self.desk.selected() or [self.active_session])
+        elif self.active_session:
+            self.save_in_place(self.active_session)
 
     @staticmethod
     def _file_signed(path) -> bool:

@@ -1,4 +1,4 @@
-import os, sys, tempfile, time
+import os, re, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "src"))
@@ -21,7 +21,6 @@ def check(name, cond, extra=""):
 
 import main_window as mw
 import workspace
-from mw_common import CANVAS_TOP_INSET
 from models import RedactionAnnotation, TextAnnotation
 from ui.scanner import ScanDialog
 
@@ -218,29 +217,28 @@ for a in w.findChildren(QAction):
 check("kısayol çakışması yok", not dup, str(dup))
 check("alt menü eylemleri belge yokken pasifleşir (menü eylemi)", acts["Sayfayı sil"].isEnabled())
 
-# ====================== O2: durum çubuğu ======================
-w.status._timer.setInterval(120)
+# ====================== O2: kısa bilgi (StatusPill) ======================
+w.toasts.last_shown = 0
 w.status.setText("geçici mesaj")
-check("geçici mesaj görünür ve zamanlayıcı çalışır", w.status.text() == "geçici mesaj" and w.status.transient_active)
-pump(400)
-check("süre dolunca varsayılan metne döner", w.status.text() == w._status_default() and not w.status.transient_active, w.status.text())
-w.status._timer.setInterval(6000)
+pump(60)
+check("geçici mesaj görünür ve kaybolma süresi çalışır", w.status.isVisible() and w.status.text() == "geçici mesaj" and w.status._hide_timer.isActive())
+w.status._hide_timer.start(80)
+pump(250)
+check("süre dolunca kaybolur", not w.status.isVisible())
 btn_h = next(b for k, b in w._tool_buttons if k == "highlight")
-w._select_tool("highlight", btn_h)
-check("araç seçilince durum çubuğu aracı söyler (ad, açıklama, kısayol)", "Fosforlu" in w.status.text() and "(H)" in w.status.text(), w.status.text())
-w._select_tool("select", w.btn_select)
 w.status.setText("Tüm belgeler kapatıldı.")
-w.switch_session(0)
-check("belge değişince bayat mesaj temizlenir", w.status.text() == w._status_default() and "kapatıldı" not in w.status.text())
+w._select_tool("highlight", btn_h)
+pump(60)
+check("araç değişince bayat mesaj temizlenir", not w.status.isVisible() and w.status.text() == "")
+check("araç ipucu ad, açıklama ve kısayolu söyler", "fosforlu" in btn_h.toolTip() and "<b>H</b>" in btn_h.toolTip(), btn_h.toolTip())
+w._select_tool("select", w.btn_select)
 w.open_paths([os.path.join(tmp, "tek.pdf")])
 pump(300)
 w.close_session(len(w.sessions) - 1, confirm=False)
 w.close_session(0, confirm=False)
 pump(200)
-check("tüm belgeler kapanınca mesaj var, sonra yönergeye döner", w.status.text() == "Tüm belgeler kapatıldı." and w.status.transient_active)
-w.status.reset()
-check("belge yokken varsayılan: yönerge", "dosya açın" in w.status.text())
-w.open_paths([DOC])
+check("tüm belgeler kapanınca tuval görünür", w.center_stack.currentIndex() == 4 and w.active_session is None)
+w.open_paths([DOC], to_editor=True)
 pump(500)
 s = w.sessions[0]
 check("yeni belge açılınca bayat mesaj yok", "kapatıldı" not in w.status.text(), w.status.text())
@@ -324,7 +322,8 @@ sc = lambda t: [k.toString() for k in acts[t].shortcuts()]
 check("Kopyala/Kes/Yapıştır/Tümünü seç: Ctrl+C/X/V/A", sc("Kopyala") == ["Ctrl+C"] and sc("Kes") == ["Ctrl+X"] and sc("Yapıştır") == ["Ctrl+V"]
       and sc("Sayfadaki tüm işaretleri seç") == ["Ctrl+A"], str([sc("Kopyala"), sc("Kes"), sc("Yapıştır")]))
 check("Yinele: Ctrl+Y ve Ctrl+Shift+Z", set(sc("Yinele")) >= {"Ctrl+Y", "Ctrl+Shift+Z"}, str(sc("Yinele")))
-check("F11 tam ekran, Ctrl+Tab / Ctrl+Shift+Tab belge sekmesi", sc("Tam ekran") == ["F11"] and sc("Sonraki belge sekmesi") == ["Ctrl+Tab"] and sc("Önceki belge sekmesi") == ["Ctrl+Shift+Tab"])
+check("F11 tam ekran, Ctrl+Tab son belge, Ctrl+PgDn/PgUp sekme", sc("Tam ekran") == ["F11"] and sc("Son kullanılan belgeye geç") == ["Ctrl+Tab"]
+      and sc("Sonraki sekme") == ["Ctrl+PgDown"] and sc("Önceki sekme") == ["Ctrl+PgUp"])
 w.goto_page(0)
 pump(300)
 w.add_annotation(ann("BIR", 300))
@@ -351,10 +350,10 @@ check("panoda ikinci kopya olmayan sayfaya boş yapıştırma yok", (setattr(w, 
 w.open_paths([os.path.join(tmp, "tek.pdf")])
 pump(400)
 idx0 = w.doc_tabbar.currentIndex()
-w._cycle_tab(1)
-check("Ctrl+Tab: sonraki belge", w.doc_tabbar.currentIndex() != idx0 and w.active_session is w.sessions[w.doc_tabbar.currentIndex()])
-w._cycle_tab(-1)
-check("Ctrl+Shift+Tab: önceki belge", w.doc_tabbar.currentIndex() == idx0)
+w._step_tab(1)
+check("Ctrl+PgDn: sonraki belge", w.doc_tabbar.currentIndex() != idx0 and w.active_session is w.sessions[w.doc_tabbar.currentIndex()])
+w._step_tab(-1)
+check("Ctrl+PgUp: önceki belge", w.doc_tabbar.currentIndex() == idx0)
 w.toggle_fullscreen()
 pump(200)
 fs = w.isFullScreen()
@@ -366,22 +365,19 @@ w.switch_session(0)
 s = w.sessions[0]
 pump(200)
 
-# ====================== O4: özellik çubuğu sayfayı örtmez ======================
+# ====================== O4: alttaki çubuklar sayfanın sonunu örtmez ======================
+for tool, btn in (("select", w.btn_select), ("redact", btn_r), ("highlight", btn_h)):
+    w._select_tool(tool, btn)
+    pump(300)
+    sb = w.view.verticalScrollBar()
+    sb.setValue(sb.maximum())
+    pump(150)
+    last = s.pdf.page_count - 1
+    bottom = w.view.viewport().mapTo(w.workspace, w.view.mapFromScene(w.view.page_rect_in_scene(last).bottomLeft())).y()
+    check(f"{tool}: son sayfanın altı araç çubuğunun üstünde kalabiliyor", bottom <= w.capsule.geometry().top(), f"{bottom} / {w.capsule.geometry()}")
 w._select_tool("select", w.btn_select)
-pump(200)
-check("seç aracı: üst boşluk varsayılan", w._canvas_inset == CANVAS_TOP_INSET)
-w._select_tool("redact", btn_r)
+w.goto_page(0)
 pump(300)
-bar_bottom = w.prop_bar.geometry().bottom()
-vp_top = w.view.viewport().geometry().top()
-check("özellik çubuğu açıkken tuval çubuğun altından başlar (örtme yok)", w.prop_bar.isVisible() and vp_top >= bar_bottom and w._canvas_inset > CANVAS_TOP_INSET,
-      f"vp {vp_top} bar {bar_bottom} inset {w._canvas_inset}")
-w._select_tool("highlight", btn_h)
-pump(300)
-check("araç değişince boşluk çubuğa uyar", w.view.viewport().geometry().top() >= w.prop_bar.geometry().bottom())
-w._select_tool("select", w.btn_select)
-pump(300)
-check("seç aracına dönünce boşluk eski değere", w._canvas_inset == CANVAS_TOP_INSET and w.view.viewport().geometry().top() == CANVAS_TOP_INSET)
 
 # ====================== O7: tarama penceresi ======================
 from PIL import Image
@@ -411,35 +407,21 @@ pump(200)
 check("sıfırla düğmesi işlevi korunmuş", sd.cur is not None and sd.cur.skew == 0.0 and sd.cur.filt == "otomatik")
 sd.close()
 
-# ====================== O5: karşılaştırma modu ======================
-import re
-from textdiff import Change, DiffResult
-
+# ====================== O5: karşılaştırma modu (yan yana) ======================
 DOC2 = os.path.join(tmp, "dort_v2.pdf")
 d2 = fitz.open(DOC)
 d2[0].insert_text((72, 200), "Eklenen yeni cumle burada.", fontsize=12)
 d2.save(DOC2)
 d2.close()
-w.open_paths([DOC2])
+w.open_paths([DOC2], to_editor=True)
 pump(500)
-check("karşılaştırma öncesi araç kapsülü görünür", w.capsule.isVisible())
 w.act_compare.setChecked(True)
 pump(300)
-check("karşılaştırma modunda araç kapsülü gizli (pasif ama mavi 'numara' kalmıyor)", not w.capsule.isVisible() and w.canvas_stack.currentIndex() == 1)
-check("durum çubuğu: karşılaştırma modu", "Karşılaştırma modu" in w._status_default())
-check("panelde 'Karşılaştırmadan çık' düğmesi var ve görünür", w.diff_panel.btn_exit.isVisible() and "çık" in w.diff_panel.btn_exit.text())
-t0 = time.time()
-while w._diff is None and time.time() - t0 < 20:
-    app.processEvents()
-    time.sleep(0.02)
-check("gerçek karşılaştırma bitti, özet metni var", w._diff is not None and "eklenen" in w.diff_panel.summary.text(), w.diff_panel.summary.text())
-html = w.diff_panel._summary_html(DiffResult(changes=[Change("add", [], []), Change("add", [], []), Change("del", [], []), Change("mod", [], [])]))
-check("özet HTML: +2 −1 ≠1, üç ayrı renk", "+2" in html and "−1" in html and "≠1" in html and len(set(re.findall(r"color:(#[0-9a-fA-F]{6})", html))) == 3, html)
-check("özet HTML: değişiklik yoksa 'Metinler aynı'", "Metinler aynı" in w.diff_panel._summary_html(DiffResult()))
-w.diff_panel.btn_exit.click()
+check("yan yana: iki belge açık, araçlar kullanılabilir", w.canvas_stack.currentIndex() == 1 and w.capsule.isVisible()
+      and {p.session for p in w._panes()} == set(w.sessions))
+w.act_compare.setChecked(False)
 pump(300)
-check("'Karşılaştırmadan çık': mod kapandı, kapsül geri, tuval tek belge", not w.act_compare.isChecked() and w.capsule.isVisible() and w.canvas_stack.currentIndex() == 0)
-check("çıkınca durum çubuğu araç açıklamasına döner", "Karşılaştırma modu" not in w._status_default())
+check("moddan çıkınca tek belge", w.canvas_stack.currentIndex() == 0 and w.capsule.isVisible())
 w.close_session(len(w.sessions) - 1, confirm=False)
 w.switch_session(0)
 s = w.sessions[0]
@@ -460,8 +442,8 @@ s.undo_stack.undo()
 
 # ====================== O8 / D1 / D2 / D3: adlar, ikonlar, etiket kuralı ======================
 names_now = {a.text() for a in w.findChildren(QAction)}
-check("yeni adlar var: Tara… / Sayfaları tarayıcıda düzelt… / Sayfa kenarlarını kırp… / Metin farkını göster",
-      {"Tara…", "Sayfaları tarayıcıda düzelt…", "Sayfa kenarlarını kırp…", "Metin farkını göster"} <= names_now)
+check("yeni adlar var: Tara… / Sayfaları tarayıcıda düzelt… / Sayfa kenarlarını kırp… / Sürümleri karşılaştır (farkları bul)…",
+      {"Tara…", "Sayfaları tarayıcıda düzelt…", "Sayfa kenarlarını kırp…", "Sürümleri karşılaştır (farkları bul)…"} <= names_now)
 check("eski benzer adlar kalmadı", not ({"Belge tara (görsellerden)…", "Bu belgeyi tara/kırp…", "Sayfaları kırp…", "Metin farkını göster (iki sürümü karşılaştır)"} & names_now))
 yardim = next(m for m in w.findChildren(QMenu) if m.title() == "Yardım")
 check("Yardım menüsü Klavye kısayolları + Güncellemeleri denetle + Hakkında (Birlikte aç yönetimi Tercihler'e taşındı)", [a.text() for a in yardim.actions() if not a.isSeparator()] == ["Klavye kısayolları", "Güncellemeleri denetle…", "Hakkında"]

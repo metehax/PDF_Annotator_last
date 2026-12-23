@@ -16,49 +16,76 @@ import os
 import sys
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QSettings, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QUndoGroup
-from PySide6.QtWidgets import QWidgetAction
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QColorDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
+    QMessageBox, QSizePolicy, QSlider, QStackedWidget, QTabBar, QVBoxLayout, QWidget, QWidgetAction,
 )
 
-from models import DocumentSession, RedactionAnnotation, ToolState, ZOrderCommand
-from pdf_engine import IMAGE_EXTS, PasswordRequired, PDFDocument, is_image_path, resolve_font_ctx
-from fonts import register_app_fonts
-from ui import theme as ui_theme
-from ui.icons import icon
-from appinfo import APP_TITLE, DESCRIPTION, PUBLISHER, VERSION
-import docsec
 import crashguard
+import docsec
 import workspace
-from ui.palette import Command, CommandPalette
-from ui.preferences import SEARCH_ENTRIES, TAB_CHARS
-from ui.signatures import SignatureLibrary
-from ui.stamps import StampLibrary
-from ui.toast import ToastManager
-from ui.welcome import RecentMenuRow, WelcomeScreen
-from ui.ocrdialog import _OcrTask
-from mw_textcopy import TextCopyMixin
-
-from mw_common import (
-    APP_ID, CANVAS_TOP_INSET, OPEN_FILTER, PALETTE_KEYWORDS, PALETTE_RECENT_MAX, RECENT_MAX, TOOLS, TOOL_KEYS, _OpenCancelled, short_tab_name,
+from appinfo import app_settings, APP_TITLE, DESCRIPTION, PUBLISHER, VERSION
+from fonts import register_app_fonts
+from models import (
+    DocumentSession, ImageAnnotation, ImageTransformCommand, RedactionAnnotation, TextAnnotation, ToolState,
+    ZOrderCommand,
 )
 from mw_annot import AnnotMixin
 from mw_build import BuildMixin
+from mw_common import (
+    _OpenCancelled, APP_ID, FREQUENT, OPEN_FILTER, PALETTE_KEYWORDS, PALETTE_RECENT_MAX, RECENT_MAX, short_tab_name,
+    TOOL_GROUP_OF, TOOL_KEYS, TOOL_NAMES, TOOLS,
+)
 from mw_compare import CompareMixin
+from mw_desk import DeskMixin
 from mw_doctools import DocToolsMixin
 from mw_export import ExportMixin
+from mw_flow import FlowMixin
 from mw_forms import FormsMixin
+from mw_gallery import GalleryMixin
 from mw_nav import NavMixin
 from mw_notes import NotesMixin
 from mw_ocr import OcrMixin
 from mw_pages import PagesMixin
 from mw_share import ShareMixin
 from mw_sign import SignMixin
+from mw_tabs import TabsMixin
+from mw_text import TextMixin
+from mw_textcopy import TextCopyMixin
 from mw_update import UpdateMixin
+from mw_versions import VersionsMixin
 from mw_workspace import WorkspaceMixin
+from pdf_engine import IMAGE_EXTS, is_image_path, PasswordRequired, PDFDocument, resolve_font_ctx
+from ui import theme as ui_theme
+from ui.desk import DeskView
+from ui.gallery import GalleryView
+from ui.icons import icon, logo_icon
+from ui.ocrdialog import _OcrTask
+from ui.pagegrid import PageGridView
+from ui.palette import Command, CommandPalette
+from ui.preferences import SEARCH_ENTRIES, TAB_CHARS
+from ui.signatures import SignatureLibrary
+from ui.stamps import StampLibrary
+from ui.toast import ToastManager
+from ui.welcome import RecentMenuRow, WelcomeScreen
+
+
+class _TextEditGuard(QObject):
+    """Sayfada yazı yazılırken pencerenin başka bir yerine (menü, panel, sekme…) basılınca
+    yazılanı önce belgeye işler. Biçim çubuğu hariç: yazarken punto/renk değiştirilebilsin."""
+
+    def __init__(self, main: "MainWindow"):
+        super().__init__(main)
+        self._main = main
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget):
+            m = self._main
+            if obj.window() is m and not any(w is obj or w.isAncestorOf(obj) for w in (m.view, m.prop_bar)):
+                m._finish_text_edit()
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -66,38 +93,49 @@ from mw_workspace import WorkspaceMixin
 # ---------------------------------------------------------------------------
 class MainWindow(
     BuildMixin, ExportMixin, NotesMixin, AnnotMixin, NavMixin, PagesMixin, DocToolsMixin, SignMixin, FormsMixin,
-    OcrMixin, TextCopyMixin, CompareMixin, WorkspaceMixin, ShareMixin, UpdateMixin, QMainWindow,
+    OcrMixin, TextCopyMixin, CompareMixin, WorkspaceMixin, TextMixin, GalleryMixin, DeskMixin, FlowMixin, VersionsMixin,
+    TabsMixin, ShareMixin, UpdateMixin, QMainWindow,
 ):
+    windows: List["MainWindow"] = []      # açık pencereler (sekme ayrı pencereye çıkarılabilir)
+    _closed_windows: list = []            # geri alma geri çağrıları eski pencereye bağlı kalabilir
+
     def __init__(self):
         super().__init__()
+        MainWindow.windows.append(self)
         self.setWindowTitle(APP_TITLE)
-        self.setWindowIcon(icon("app", "accent"))
+        self.setWindowIcon(logo_icon())
         self.resize(1560, 940)
-        self.setMinimumWidth(680)
+        self.setMinimumSize(680, 520)
 
         self.state = ToolState()
         self.threadpool = QThreadPool.globalInstance()
         self.sessions: List[DocumentSession] = []
+        self._mru: List[DocumentSession] = []      # son kullanılandan eskiye
+        self._gallery_on = False                   # Görsel Masası görünümü açık mı
+        self._pagegrid_on = False                  # Sayfa Masası (PDF sayfa ızgarası) açık mı
+        self._desk_on = False                      # tuval (belge kartları) açık mı
+        self._back_to_desk = False                 # masalar tuvalden açıldıysa oraya dönülür
         self.active_session: Optional[DocumentSession] = None
         self.font_ctx = resolve_font_ctx()
         self._edit_task: Optional[_OcrTask] = None
         self._lang_warned = False
         self.undo_group = QUndoGroup(self)
         self.night_mode = False
-        self.settings = QSettings("PDFAnnotator", "PDFAnnotator")
+        self.settings = app_settings()
         workspace.configure(self.settings)
         self.settings.setValue("recent_hidden", [])           # × ile gizlenenler yeniden açılışta tekrar görünür
         RedactionAnnotation.final_view = str(self.settings.value("redactFinal", "false")).lower() == "true"
-        saved_theme = self.settings.value("theme", "")
-        self.dark_mode = (saved_theme == "dark") if saved_theme in ("dark", "light") \
-            else ui_theme.system_prefers_dark()
+        # Yeni tasarım açık temayla başlar; eski "theme" ayarı bilerek okunmaz
+        self.dark_mode = ui_theme.wants_dark(self.settings.value("uiTheme", "light"))
 
         self._color_buttons_by_attr: Dict[str, list] = {}
         self._tool_buttons = []
+        self._prop_sliders: List[QSlider] = []
         self._tool_pages: Dict[str, int] = {}
-        self._last_shape = "rect"
+        self._last_variant: Dict[str, str] = {}         # araç düğmesi -> son kullanılan çeşidi
         self._last_side_page = "pages"
         self._side_was_open = True
+        self._side_auto = False                         # pencere daraldığı için kapandı
         self._kvkk_dialog = None
         self._zoom = 1.0
 
@@ -149,18 +187,53 @@ class MainWindow(
         self.center_stack = QStackedWidget()
         self.welcome = WelcomeScreen()
         self.welcome.openRequested.connect(self.open_pdf)
+        self.welcome.galleryRequested.connect(lambda: self.open_gallery())
+        self.welcome.folderRequested.connect(lambda: self.add_folder())
         self.welcome.recentRequested.connect(lambda p: self.open_paths([p]))
         self.welcome.recentHidden.connect(self.hide_recent)
-        self.welcome.cardRequested.connect(self._welcome_card)
-        self.center_stack.addWidget(self.welcome)
+        self.welcome.cardRequested.connect(lambda k: {"scan": self.scan_command, "phone": self.open_share,
+                                                      "merge": self.merge_pdfs, "split": self.split_pdfs}[k]())
+        self.center_stack.addWidget(QWidget())          # index 0 kullanılmaz: belge yokken tuval (4) görünür
         self.center_stack.addWidget(self._build_canvas_stack())
+        self.gallery = GalleryView()                    # index 2: Görsel Masası (belge gerektirmez)
+        self.gallery.openRequested.connect(self._gallery_open)
+        self.gallery.backRequested.connect(self.close_gallery)
+        self.gallery.pathsReceived.connect(self.receive_paths)
+        self.gallery.pdfCreated.connect(self._gallery_pdf_created)
+        self.gallery.message.connect(lambda t, k: self.toasts.show(t, k))
+        self.gallery.stateChanged.connect(self._save_gallery_state)
+        self._gallery_state_loaded = False              # kayıt, ilk açılışta yüklenir (önce yüklenmeden yazılmaz)
+        self.gallery_state_path = ""                    # boşsa _gallery_state_file() belirler (testte atanır)
+        self.center_stack.addWidget(self.gallery)
+        self.pagegrid = PageGridView()                  # index 3: Sayfa Masası (açık belgenin sayfaları)
+        self.pagegrid.backRequested.connect(lambda: self.close_pagegrid())
+        self.pagegrid.openPage.connect(lambda p: self.close_pagegrid(p))
+        self.pagegrid.rotateRequested.connect(self._rotate_pages)
+        self.pagegrid.deleteRequested.connect(self._delete_pages)
+        self.pagegrid.duplicateRequested.connect(self._duplicate_pages)
+        self.pagegrid.blankRequested.connect(self._blank_after_pages)
+        self.pagegrid.extractRequested.connect(self.extract_pages)
+        self.pagegrid.reorderRequested.connect(self._reorder_pages)
+        self.center_stack.addWidget(self.pagegrid)
+        self.desk = DeskView()                          # index 4: Tuval (belge kartları)
+        self.desk.openRequested.connect(self._go_doc)
+        self.desk.set_start(self.welcome)               # boş tuvalde karşılama
+        self.desk.menuRequested.connect(self._desk_menu)
+        self.desk.action.connect(self._desk_action)
+        self.desk.layoutChanged.connect(self._save_desk_layout)
+        self.desk.btn_step.clicked.connect(lambda _=False: self._add_step_from_bar())
+        self.desk.canvas.nodeOpened.connect(self._open_node)
+        self.desk.canvas.wireDropped.connect(lambda key, pos, gpos: self._step_menu(pos, gpos, [key]))
+        self.desk.canvas.refused.connect(lambda t: self.toasts.show(t, "warning"))
+        self._desk_loaded = False
+        self._diff_windows = []                         # açık sürüm karşılaştırma pencereleri
+        self.center_stack.addWidget(self.desk)
         ws.addWidget(self.center_stack)
         body.addWidget(self.workspace, 1)
         body_wrap = QWidget()
         body_wrap.setLayout(body)
         root.addWidget(body_wrap, 1)
 
-        root.addWidget(self._build_status_bar())
         self.setCentralWidget(central)
 
         self._build_overlays()
@@ -172,12 +245,25 @@ class MainWindow(
         self._drop_overlay.hide()
         self.setAcceptDrops(True)
 
+        self._split_hint = QLabel(self.workspace)      # sekme sürüklenirken bırakma alanı
+        self._split_hint.setObjectName("splitHint")
+        self._split_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._split_hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._split_hint.hide()
+        self._text_guard = _TextEditGuard(self)
+
         self.toasts = ToastManager(self.workspace)
+        self.toasts.lift = self._toast_lift            # alt çubukları örtmesin
+        self.status.toasts = self.toasts
         self.palette = CommandPalette(central, self._palette_commands)
         self.palette.commandRun.connect(self._palette_ran)
+        self.doc_palette = CommandPalette(central, self._doc_commands,
+                                          placeholder="Açık belgelerde ara… (ad ya da klasör)",
+                                          empty_text="Eşleşen belge yok")
 
         self._build_shortcuts()
         self._refresh_recent()
+        self.act_tabs.setChecked(str(self.settings.value("showTabs", "false")).lower() == "true")
 
 
     def _set_edit_mode(self, mode):
@@ -186,27 +272,30 @@ class MainWindow(
 
     def _refresh_current_page(self):
         if self.active_session:
-            self.view.refresh_current_page()
+            for v in self._views():
+                v.refresh_current_page()
 
 
     def toggle_theme(self):
         self.dark_mode = not self.dark_mode
-        self.settings.setValue("theme", "dark" if self.dark_mode else "light")
-        self._apply_style()
+        self.settings.setValue("uiTheme", "dark" if self.dark_mode else "light")
+        for w in MainWindow.windows:
+            w.dark_mode = self.dark_mode
+            w._apply_style()
 
     def toggle_night_mode(self, checked: bool):
         self.night_mode = checked
-        self.view.set_invert(checked)
-        self.pane_left._render()
-        self.pane_right._render()
+        for v in self._views():
+            v.set_invert(checked)
 
     def _set_ui_enabled(self, on):
         for w in self._doc_controls:
             w.setEnabled(on)
         for _, b in self._tool_buttons:
             b.setEnabled(on)
-        self.center_stack.setCurrentIndex(1 if on else 0)
-        self.capsule.setVisible(on and not self.act_compare.isChecked())
+        if not on:
+            self._pagegrid_on = False                  # Tuval belgesiz de açık kalabilir
+        self._show_center()
         for b in self.side.page_buttons():
             b.setEnabled(on)
         if on and not self.side.is_open() and self._side_was_open:
@@ -239,18 +328,47 @@ class MainWindow(
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        w, old = e.size().width(), e.oldSize().width()
+        if w < 940 and self.side.is_open() and (old < 0 or old >= 940):       # dar pencerede yer sayfaya kalsın
+            self._side_auto = True
+            self.side.collapse(animate=False)
+        elif w >= 940 and self._side_auto:
+            self._side_auto = False
+            if self.sessions and not self.side.is_open():
+                self.side.show_page(self._last_side_page or "pages", animate=False)
+        QTimer.singleShot(0, self._fit_find)
         if self._drop_overlay.isVisible():
             self._drop_overlay.setGeometry(self.centralWidget().rect())
         if self.palette.isVisible():
             self.palette.reposition()
+        if self.doc_palette.isVisible():
+            self.doc_palette.reposition()
 
     def _layout_overlays(self):
         if not hasattr(self, "capsule"):
             return
-        W = self.workspace.width()
-        self.capsule.fit()
-        self.capsule.move(max(8, (W - self.capsule.width()) // 2), 10)
-        self.capsule.raise_()
+        on = bool(self.sessions) and not self._overview()
+        self.capsule.setVisible(on)
+        self.view_bar.setVisible(on)
+        if on:
+            W, H = self.workspace.width(), self.workspace.height()
+            for style in (Qt.ToolButtonStyle.ToolButtonTextUnderIcon, Qt.ToolButtonStyle.ToolButtonIconOnly):
+                for b in (*self.group_buttons.values(), self.btn_undo, self.btn_redo):
+                    b.setToolButtonStyle(style)
+                    b.setFixedSize(*((68, 58) if style == Qt.ToolButtonStyle.ToolButtonTextUnderIcon else (42, 42)))
+                self.capsule.fit()
+                if self.capsule.width() <= W - 16:      # sığmıyorsa yalnız simgeler
+                    break
+            self.btn_compare.setVisible(self._comparing())
+            self.view_bar.fit()
+            cw, vw = self.capsule.width(), self.view_bar.width()
+            # sağdaki çubukla yan yana sığıyorsa ikisi aynı hizada, sığmıyorsa sağdaki bir üst sırada
+            self._bars_inline = cw + vw + 36 <= W
+            x = (W - cw) // 2
+            if self._bars_inline:
+                x = min(x, W - vw - 24 - cw)
+            self.capsule.move(max(8, x), H - self.capsule.height() - 10)
+            self.capsule.raise_()
         self._update_prop_bar()
         self._place_floating()
 
@@ -258,33 +376,59 @@ class MainWindow(
         if not hasattr(self, "prop_bar"):
             return
         tool = self.state.tool
-        show = (self.active_session is not None and tool != "select"
-                and not self.act_compare.isChecked() and tool in self._tool_pages)
+        if tool == "select" and self._text_target() is not None:
+            tool = "text"                      # seçili / yazılmakta olan metnin biçimi
+        show = (self.active_session is not None and not self._overview() and tool != "select"
+                and tool in self._tool_pages)
         if not show:
             self.prop_bar.hide()
-            self._set_canvas_inset(CANVAS_TOP_INSET)
+            if self.view_bar.isVisible():
+                self._place_view_bar()
             return
         cur = self._tool_pages[tool]
+        group = TOOL_GROUP_OF[self.state.tool]
+        for g, seg in self.variant_bars.items():
+            seg.setVisible(g == group)
+        pg = self.prop_stack.widget(cur)
+        for w in (pg.title_label, pg.title_sep):
+            w.setVisible(group not in self.variant_bars)     # çeşit düğmesi zaten aracın adını söylüyor
+        for w in self._pair_widgets:
+            w.setVisible(self._comparing())
         # QStackedWidget en geniş sayfaya göre boyutlanır; yalnızca aktif sayfa sayılsın
         for i in range(self.prop_stack.count()):
             pol = QSizePolicy.Policy.Preferred if i == cur else QSizePolicy.Policy.Ignored
             self.prop_stack.widget(i).setSizePolicy(pol, pol)
         self.prop_stack.setCurrentIndex(cur)
-        self.prop_stack.adjustSize()
-        self.prop_bar.fit(max_width=self.workspace.width() - 24)
         W = self.workspace.width()
-        self.prop_bar.move(max(12, (W - self.prop_bar.width()) // 2),
-                           self.capsule.y() + self.capsule.height() + 8)
+        for level in range(3):                          # 0: tam, 1: çeşitler yalnız simge, 2: kısa sürgüler
+            for k, b in self._variant_buttons.items():
+                b.setText("" if level else TOOL_NAMES[k])
+            for w in self._text_labels:
+                w.setVisible(level < 2)
+            for b, text in self._long_buttons:
+                b.setText(text if level < 2 else "")
+            self.txt_font.setMinimumWidth(132 if level < 2 else 104)
+            self.txt_font.setMaximumWidth(16777215 if level < 2 else 120)
+            for w in self._prop_sliders:
+                w.setFixedWidth(96 if level < 2 else 52)
+            pg.layout().setSpacing(14 if level < 2 else 8)
+            for box in (pg, *self.variant_bars.values()):    # içten dışa: ölçüler hemen güncellensin
+                for w in (*reversed(box.findChildren(QWidget)), box):
+                    if w.layout() is not None:
+                        w.layout().invalidate()
+                        w.layout().activate()
+            self.prop_stack.layout().invalidate()
+            self.prop_stack.adjustSize()
+            self.prop_bar.layout().invalidate()
+            self.prop_bar.fit(max_width=W - 24)
+            if self.prop_bar.sizeHint().width() <= W - 24:
+                break
+        cx = self.capsule.x() + self.capsule.width() // 2
+        x = min(max(12, cx - self.prop_bar.width() // 2), W - self.prop_bar.width() - 12)
+        self.prop_bar.move(x, self.capsule.y() - self.prop_bar.height() - 8)
         self.prop_bar.show()
         self.prop_bar.raise_()
-        self._set_canvas_inset(self.prop_bar.geometry().bottom() + 8)      # sayfa, özellik çubuğunun altından başlasın
-
-    def _set_canvas_inset(self, px: int):
-        """Çizim alanının üst boşluğu: yüzen çubukların sayfanın ilk satırlarını örtmemesi için çubuk yüksekliğine uyar."""
-        px = max(CANVAS_TOP_INSET, int(px))
-        if getattr(self, "_canvas_inset", None) != px:
-            self._canvas_inset = px
-            self.view.setViewportMargins(0, px, 0, 0)
+        self._place_view_bar()
 
     def _to_workspace(self, scene_pt):
         vp = self.view.mapFromScene(scene_pt)
@@ -293,6 +437,10 @@ class MainWindow(
     def _place_floating(self):
         if not hasattr(self, "sel_bar"):
             return
+        if self._overview():
+            self.sel_bar.hide()
+            self.page_bar.hide()
+            return
         if self._sel_ann is None and self._hover_page < 0:
             # kaydırma sırasında sık çağrılır: gösterilecek bir şey yoksa hemen çık
             if self.sel_bar.isVisible():
@@ -300,13 +448,12 @@ class MainWindow(
             if self.page_bar.isVisible():
                 self.page_bar.hide()
             return
-        top_limit = CANVAS_TOP_INSET + 8
-        if self.prop_bar.isVisible():
-            top_limit = max(top_limit, self.prop_bar.geometry().bottom() + 8)
+        top_limit = 8
+        low_limit = (self.prop_bar if self.prop_bar.isVisible() else self.capsule).y() - 8
         W = self.workspace.width()
         # seçim çubuğu: seçili işaretin üstünde (yer yoksa altında)
         gitem = self.view.ann_item_map.get(id(self._sel_ann)) if self._sel_ann is not None else None
-        if gitem is not None and gitem.scene() is not None and self.canvas_stack.currentIndex() == 0:
+        if gitem is not None and gitem.scene() is not None:
             r = gitem.sceneBoundingRect()
             self.sel_bar.fit()
             top = self._to_workspace(QPointF(r.center().x(), r.top()))
@@ -316,13 +463,13 @@ class MainWindow(
                 y = bottom.y() + 10
             x = min(max(8, top.x() - self.sel_bar.width() // 2), W - self.sel_bar.width() - 8)
             self.sel_bar.move(x, y)
-            self.sel_bar.setVisible(top_limit <= y <= self.workspace.height() - self.sel_bar.height())
+            self.sel_bar.setVisible(top_limit <= y <= low_limit - self.sel_bar.height())
             self.sel_bar.raise_()
         else:
             self.sel_bar.hide()
         # sayfa çubuğu: üzerinde durulan sayfanın sağ üst köşesi
         s = self.active_session
-        if self._hover_page >= 0 and s and self._hover_page < s.pdf.page_count \
+        if self._hover_page >= 0 and s and self._hover_page < len(self.view._pages) \
                 and self.state.tool == "select" and self.canvas_stack.currentIndex() == 0:
             r = self.view.page_rect_in_scene(self._hover_page)
             self.page_bar.fit()
@@ -330,7 +477,7 @@ class MainWindow(
             br = self._to_workspace(r.bottomRight())
             x = min(tr.x() - self.page_bar.width() - 10, W - self.page_bar.width() - 8)
             y = max(tr.y() + 10, top_limit)
-            visible = y + self.page_bar.height() < br.y() - 10
+            visible = y + self.page_bar.height() < min(br.y() - 10, low_limit)
             self.page_bar.move(max(8, x), y)
             self.page_bar.setVisible(visible)
             self.page_bar.raise_()
@@ -339,6 +486,14 @@ class MainWindow(
 
     def _on_selection_ann(self, ann):
         self._sel_ann = ann if self.state.tool == "select" else None
+        is_img = isinstance(self._sel_ann, ImageAnnotation)
+        for w in getattr(self, "_img_bar_widgets", []):
+            w.setVisible(is_img)
+        is_text = isinstance(self._sel_ann, TextAnnotation)
+        for w in getattr(self, "_text_bar_widgets", []):
+            w.setVisible(is_text)
+        self._sync_text_controls()
+        self._update_prop_bar()
         self._place_floating()
 
     def _sel_zorder(self, to_front):
@@ -374,24 +529,6 @@ class MainWindow(
         else:
             self.showFullScreen()
 
-    def _cycle_tab(self, step: int):
-        """Ctrl+Tab / Ctrl+Shift+Tab: açık belgeler arasında dolaş."""
-        n = len(self.sessions)
-        if n > 1:
-            self.switch_session((self.doc_tabbar.currentIndex() + step) % n)
-
-    def _status_default(self) -> str:
-        """Durum çubuğunun kalıcı metni: belge yokken yönerge, varken seçili aracın kısa açıklaması."""
-        if not getattr(self, "sessions", None):
-            return "Başlamak için bir dosya açın ya da pencereye sürükleyin."
-        if getattr(self, "act_compare", None) is not None and self.act_compare.isChecked():
-            return "Karşılaştırma modu · salt okunur"
-        tool = self.state.tool
-        for t in TOOLS:
-            if t and t[0] == tool:
-                return f"{t[1]} · {t[3]} ({TOOL_KEYS[tool]})"
-        return ""
-
     def _toast_saved(self, text, path, folder=False, note=""):
         target = path if folder else os.path.dirname(os.path.abspath(path))
 
@@ -408,9 +545,7 @@ class MainWindow(
 
     # -- araç kısayolları / komut paleti ----------------------------------------
     def _tool_shortcut(self, key):
-        if not self.active_session or self.palette.isVisible():
-            return
-        if self.act_compare.isChecked() and key != "number":
+        if not self.active_session or self._overview() or self.palette.isVisible() or self.doc_palette.isVisible():
             return
         self._select_tool(key, dict(self._tool_buttons)[key])
 
@@ -418,13 +553,22 @@ class MainWindow(
         if self.palette.isVisible():
             self.palette.close_palette()
             return
+        if self.doc_palette.isVisible():
+            self.doc_palette.close_palette()
+            return
         if getattr(self, "_form_editor", None) is not None:
             self._form_editor.cancel()
             return
+        if self._desk_on:
+            self.desk.select([])
+            return
         if not self.active_session:
             return
+        if self.view.text_draft() is not None:
+            self._finish_text_edit()
+            return
         self.view.scene_obj.clearSelection()
-        if self.state.tool != "select" and not self.act_compare.isChecked():
+        if self.state.tool != "select":
             self._select_tool("select", self.btn_select)
 
     def open_palette(self):
@@ -441,14 +585,9 @@ class MainWindow(
                 cmds.append(Command(f"Sayfaya git: {n}", lambda n=n: self.goto_page(n - 1),
                                     "Gezinme", "chevron_right"))
         if s:
-            for entry in TOOLS:
-                if entry is None:
-                    continue
-                key, label, icon_name, _desc = entry
-                if self.act_compare.isChecked() and key != "number":
-                    continue
-                cmds.append(Command(f"{label} aracı", lambda k=key: self._tool_shortcut(k), "Araç",
-                                    icon_name, TOOL_KEYS[key]))
+            for key, label, icon_name, _desc, also in TOOLS if not self._overview() else ():
+                cmds.append(Command(label, lambda k=key: self._tool_shortcut(k), "Araç", icon_name, TOOL_KEYS[key],
+                                    keywords=f"{also} aracı"))
             for key, title, icon_name in (("pages", "Sayfalar", "grid"), ("toc", "İçindekiler", "list"),
                                           ("search", "Ara", "search"), ("layers", "İşaretler", "layers"),
                                           ("forms", "Formlar", "form")):
@@ -487,9 +626,13 @@ class MainWindow(
                 c.keywords = " ".join(kw for key, kw in PALETTE_KEYWORDS if key in low)
         for title, cat in SEARCH_ENTRIES:
             cmds.append(Command(f"Ayar: {title}", lambda c=cat: self.open_preferences(c), f"Ayarlar › {cat}", "settings"))
-        if not q:                                       # boş aramada son kullanılanlar en üstte
+        if not q:                                       # boş aramada son kullanılanlar, sonra en çok aranan işler
             by_title = {c.title: c for c in cmds}
             top = [by_title[t] for t in self._palette_recent() if t in by_title]
+            first = [by_title[t] for t in FREQUENT if t in by_title and by_title[t] not in top]
+            for c in first:
+                c.category = "Sık kullanılan"
+            top += first
             cmds = top + [c for c in cmds if c not in top]
         return cmds
 
@@ -614,8 +757,20 @@ class MainWindow(
     # =====================================================================
     # Dosya açma: iletişim kutusu, son açılanlar, sürükle-bırak
     # =====================================================================
-    def open_paths(self, paths):
-        last_idx = None
+    def open_paths(self, paths, _prompt=True, to_editor=False):
+        """Tek belge düzenleyicide, birden çoğu tuvalde açılır. Tuvalde belge varken yenileri de
+        orada kalır (to_editor: her durumda düzenleyicide aç)."""
+        if _prompt and len(paths) >= 6 and all(is_image_path(p) for p in paths):
+            choice = self.ask_open_in_gallery(len(paths))
+            if choice is None:
+                return
+            if choice:
+                self.open_gallery(paths)
+                return
+        last_idx, before = None, len(self.sessions)
+        self._load_desk_layout()
+        # boş tuvalden seçilen tek belge doğrudan düzenlemeye açılır; bırakılan (next_pos) kart olur
+        stay = self._desk_on and (not self.desk.is_empty() or self.desk.next_pos is not None)
         for p in paths:
             try:
                 self._open_path_as_session(p)
@@ -626,22 +781,16 @@ class MainWindow(
                 QMessageBox.critical(self, "Hata", f"'{p}' açılamadı:\n{ex}")
         if last_idx is None:
             return
+        opened = self.sessions[before:]
+        self._gallery_on = False                      # belge açıldı: Görsel Masası'ndan çık
+        self._pagegrid_on = False
+        self._desk_on = not to_editor and (stay or len(opened) > 1)
         self._set_ui_enabled(True)
         self.refresh_doc_tabs()
+        self.desk.next_pos = None
         self.switch_session(last_idx)
-
-    def _welcome_card(self, key):
-        """Karşılama ekranındaki hızlı kartlar."""
-        if key == "open":
-            self.open_pdf()
-        elif key == "scan":
-            self.scan_command()
-        elif key == "phone":
-            self.open_share()
-        elif key == "merge":
-            self.merge_pdfs()
-        elif key == "split":
-            self.split_pdfs()
+        if self._desk_on:
+            self._after_desk_open(opened)
 
     def _recent_paths(self, visible=False):
         """Son açılanlar (en yeni önce). `visible=True`: × ile gizlenenler çıkarılır (dosya `recent` listesinde kalır)."""
@@ -702,7 +851,8 @@ class MainWindow(
         out = []
         for url in mime.urls():
             path = url.toLocalFile()
-            if path and (path.lower().endswith(".pdf") or is_image_path(path)) and os.path.isfile(path):
+            if path and ((path.lower().endswith(".pdf") or is_image_path(path)) and os.path.isfile(path)
+                         or os.path.isdir(path)):
                 out.append(path)
         return out
 
@@ -726,8 +876,12 @@ class MainWindow(
         self._drop_overlay.hide()
         paths = self._dropped_paths(e.mimeData())
         if paths:
+            if self._desk_on:                         # kart, bırakılan yere konur
+                c = self.desk.canvas
+                self.desk.next_pos = c.mapToScene(c.mapFrom(self, e.position().toPoint()))
             e.acceptProposedAction()
-            self.open_paths(paths)
+            self.receive_paths(paths)
+            self.desk.next_pos = None
 
     # =====================================================================
     # Yardım
@@ -735,14 +889,19 @@ class MainWindow(
     def _show_shortcuts(self):
         rows = [
             ("Ctrl+O", "Dosya aç"), ("Ctrl+S", "Kaydet"), ("Ctrl+Shift+S", "PDF olarak kaydet"),
-            ("Ctrl+W", "Sekmeyi kapat"), ("Ctrl+Z / Ctrl+Y", "Geri al / Yinele"),
+            ("Ctrl+W", "Belgeyi kapat"), ("Ctrl+Shift+D", "Tuval (belge kartları)"),
+            ("Ctrl+Shift+X", "Sansürü diğer PDF'lere uygula"), ("Ctrl+A / Ctrl+G", "Tuvalde: tümünü seç / grupla"), ("Ctrl+Tab", "Son kullanılan belgeye geç"),
+            ("Ctrl+PgDn / Ctrl+PgUp", "Sonraki / önceki sekme"), ("Ctrl+Shift+A", "Açık belgeler listesi"), ("Ctrl+Shift+G", "Görsel masası"), ("Ctrl+Shift+P", "Sayfa masası (PDF sayfalarını ızgarada düzenle)"), ("Ctrl+Z / Ctrl+Y", "Geri al / Yinele"),
             ("Del", "Seçileni sil"), ("Ctrl+F", "Bul"), ("Ctrl+B", "Kenar paneli"),
             ("Ctrl + tekerlek", "Yakınlaştır / uzaklaştır"), ("Ctrl+= / Ctrl+-", "Yakınlaştır / uzaklaştır"),
             ("Ctrl+0 / Ctrl+1 / Ctrl+2", "Tam sayfa / %100 / Genişliğe sığdır"),
+            ("Ctrl+Shift+N", "Belgeyi yeni pencereye taşı"),
+            ("Sekmeyi sürükle", "Sırala; sayfaya bırak: yan yana; pencere dışına bırak: yeni pencere"),
+            ("Metne çift tık", "Yazıyı sayfada düzenle"),
             ("Boşluk + sürükle", "Sayfayı kaydır"), ("Orta tuş + sürükle", "Sayfayı kaydır"),
             ("Ctrl+K", "Komut paleti"), ("Esc", "Seç aracına dön / seçimi kaldır"),
             ("Ctrl+Shift+K", "Kişisel verileri bul ve karart"), ("S", "Damga aracı"),
-            ("V T E P H L R O X B I N S M C", "Araçlar: Seç, Metin, Metin Düzenle, Kalem, Fosforlu, Çizgi, "
+            ("V T E P H L R O X B I N S M C", "Araçlar: Seç, Yazı, Yazıyı düzenle, Kalem, Vurgula, Çizgi, "
                                           "Dörtgen, Oval, Gizle, Bulanıklaştır, Resim, Numarala, Damga, "
                                           "Not, Kırp/Yakala"),
             ("Ctrl+Shift+M", "Yorumlar paneli"),
@@ -757,31 +916,30 @@ class MainWindow(
     def _show_about(self):
         QMessageBox.about(self, "Hakkında",
                           f"<b>{APP_TITLE}</b> &nbsp; sürüm {VERSION}<br><br>{DESCRIPTION}.<br>"
-                          f"PySide6 + PyMuPDF<br><span style='color:gray'>{PUBLISHER}</span>")
+                          f"PySide6 + PyMuPDF<br><span style='color:gray'>{PUBLISHER}</span><br><br>"
+                          "Yazı tipi: Plus Jakarta Sans (SIL Açık Font Lisansı)")
 
     # =====================================================================
     # Araç / renk seçimi
     # =====================================================================
-    def _select_tool(self, tool, btn):
+    def _select_tool(self, tool, _btn=None):
+        self._finish_text_edit()
         was_edit = self.state.tool == "edit"
         self.state.tool = tool
         if (tool == "edit" or was_edit) and self.active_session:
             self._refresh_current_page()
             if tool == "edit":
                 self._scan_current_page_for_edit()
-        for _, b in self._tool_buttons:
-            b.setChecked(b is btn)
-        if tool in ("rect", "oval"):
-            self._last_shape = tool
-            self.btn_shape.setIcon(icon(tool))
-            self.btn_shape_rect.setChecked(tool == "rect")
-            self.btn_shape_oval.setChecked(tool == "oval")
+        if TOOL_GROUP_OF[tool] != "add":
+            self._last_variant[TOOL_GROUP_OF[tool]] = tool
+        self._sync_tool_buttons()
         if tool in self._tool_pages:
             self.prop_stack.setCurrentIndex(self._tool_pages[tool])
         if tool != "select":
             self._sel_ann = None
             self._hover_page = -1
         self.status.reset()
+        self._sync_text_controls()
         self._update_prop_bar()
         self._place_floating()
         if tool == "number":
@@ -791,7 +949,8 @@ class MainWindow(
         cursor = (Qt.CursorShape.IBeamCursor if tool in ("text", "edit", "number", "note")
                   else Qt.CursorShape.CrossCursor if tool != "select"
                   else Qt.CursorShape.ArrowCursor)
-        self.view.viewport().setCursor(cursor)
+        for v in self._views():
+            v.viewport().setCursor(cursor)
 
     def _set_redact_color(self, color):
         """Sansür dolgu rengini ayarlar (hazır düğmeler / KVKK penceresi) ve renk düğmelerini günceller."""
@@ -854,7 +1013,8 @@ class MainWindow(
             QTimer.singleShot(300, lambda: self.toasts.show(
                 "Belge parolalı. Kaydederken aynı parola korunur; değiştirmek için "
                 "Belge → Parola koruması.", "info", timeout_ms=6000))
-        session.undo_stack.cleanChanged.connect(lambda _c: self.refresh_doc_tabs())
+        session.window = self                 # sekme başka pencereye taşınınca değişir
+        session.undo_stack.cleanChanged.connect(lambda _c: self._win(session).refresh_doc_tabs())
         self._add_recent(path)
         self.undo_group.addStack(session.undo_stack)
         self.sessions.append(session)
@@ -867,36 +1027,41 @@ class MainWindow(
             workspace.remember(paths[0])
             self.open_paths(paths)
 
-    def apply_view_prefs(self):
-        """Ayarlar → Görünüm: düğme yazıları ve sekme genişliği."""
-        labels = str(self.settings.value("ui/button_labels", "false")).lower() == "true"
-        for btn, text in ((self.btn_undo, "Geri al"), (self.btn_redo, "Yinele")):
-            btn.setText(text if labels else "")
-        if hasattr(self, "sessions"):
-            self.refresh_doc_tabs()
-
     def refresh_doc_tabs(self):
-        self.doc_tabbar.blockSignals(True)
-        while self.doc_tabbar.count():
-            self.doc_tabbar.removeTab(0)
-        for s in self.sessions:
-            chars = TAB_CHARS.get(str(self.settings.value("ui/tab_width", "normal") or "normal"), TAB_CHARS["normal"])
+        tb = self.doc_tabbar
+        tb.blockSignals(True)
+        # Sekme düzeni aynıysa yerinde güncellenir: sürükleme sırasında sekmeler yeniden kurulmasın
+        if [tb.tabData(i) == "pinned" for i in range(tb.count())] != [bool(s.pinned) for s in self.sessions]:
+            while tb.count():
+                tb.removeTab(0)
+            for s in self.sessions:
+                if s.pinned:
+                    i = tb.addTab(icon("pin"), "")
+                    tb.setTabButton(i, QTabBar.ButtonPosition.RightSide, None)     # kapatma düğmesi yok
+                    tb.setTabData(i, "pinned")
+                else:
+                    tb.attach_close_button(tb.addTab(s.title))
+        chars = TAB_CHARS.get(str(self.settings.value("ui/tab_width", "normal") or "normal"), TAB_CHARS["normal"])
+        for i, s in enumerate(self.sessions):
             dirty = self._is_dirty(s)
-            i = self.doc_tabbar.addTab(("● " if dirty else "") + short_tab_name(s.title, chars))
-            if dirty:
-                self.doc_tabbar.setTabTextColor(i, ui_theme.qcolor("danger"))
+            text = ("●" if dirty else "") if s.pinned else ("● " if dirty else "") + short_tab_name(s.title, chars)
+            if tb.tabText(i) != text:
+                tb.setTabText(i, text)
+            tip = f"{s.title} (sabitlenmiş)\n{s.path}" if s.pinned else s.path
             sec = getattr(s, "security", None)
-            self.doc_tabbar.setTabToolTip(
-                i, s.title + "\n" + s.path + ("\nKaydedilmemiş değişiklikler var" if dirty else "")
+            tb.setTabToolTip(
+                i, tip + ("\nKaydedilmemiş değişiklikler var" if dirty else "")
                 + (f"\nParola koruması: {sec.describe()}" if sec is not None and sec.active else ""))
+        self.btn_doclist.setVisible(len(self.sessions) > 1 and self.act_tabs.isChecked())
+        self._sync_desk()
         if self.active_session is not None:
             mark = "● " if self._is_dirty(self.active_session) else ""
             self.setWindowTitle(f"{mark}{self.active_session.title} — {APP_TITLE}")
         else:
             self.setWindowTitle(APP_TITLE)
         if self.active_session in self.sessions:
-            self.doc_tabbar.setCurrentIndex(self.sessions.index(self.active_session))
-        self.doc_tabbar.blockSignals(False)
+            tb.setCurrentIndex(self.sessions.index(self.active_session))
+        tb.blockSignals(False)
 
     def _on_doctab_context_menu(self, pos):
         idx = self.doc_tabbar.tabAt(pos)
@@ -904,40 +1069,72 @@ class MainWindow(
             return
         session = self.sessions[idx]
         menu = QMenu(self)
+        act_pin = menu.addAction(icon("pin"), "Sabitlemeyi Kaldır" if session.pinned else "Sekmeyi Sabitle")
+        menu.addSeparator()
+        act_left = menu.addAction(icon("compare"), "Solda Aç (yan yana)")
+        act_rightside = menu.addAction(icon("compare"), "Sağda Aç (yan yana)")
+        act_newwin = menu.addAction(icon("file_copy"), "Yeni Pencereye Taşı")
+        act_newwin.setEnabled(len(self.sessions) > 1)
+        menu.addSeparator()
         act_folder = menu.addAction(icon("folder"), "Klasörde Göster")
         act_rename = menu.addAction(icon("rename"), "Sekme Adını Değiştir")
         act_copy = menu.addAction(icon("copy"), "Dosya Yolunu Kopyala")
         menu.addSeparator()
+        dirty = [t for t in self.sessions if self._is_dirty(t)]
+        act_saveall = menu.addAction(icon("save"), f"Kaydedilmemişleri Kaydet ({len(dirty)})…")
+        act_saveall.setEnabled(bool(dirty))
+        menu.addSeparator()
         act_close = menu.addAction(icon("close"), "Kapat")
+        others = [t for t in self.sessions if t is not session and not t.pinned]
+        right = [t for t in self.sessions[idx + 1:] if not t.pinned]
+        act_others = menu.addAction("Diğerlerini Kapat")
+        act_others.setEnabled(bool(others))
+        act_right = menu.addAction("Sağdakileri Kapat")
+        act_right.setEnabled(bool(right))
         chosen = menu.exec(self.doc_tabbar.mapToGlobal(pos))
-        if chosen == act_folder:
-            folder = os.path.dirname(os.path.abspath(session.path))
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
-                QMessageBox.warning(self, "Uyarı", f"Klasör açılamadı:\n{folder}")
+        if chosen is None:
+            return
+        if chosen == act_pin:
+            self.toggle_pin(session)
+        elif chosen in (act_left, act_rightside):
+            now = [p.session for p in self._panes()] if self._comparing() else self.active_session
+            self.open_beside(session, "left" if chosen == act_left else "right", now)
+        elif chosen == act_newwin:
+            self.move_session_to_window(session)
+        elif chosen == act_folder:
+            self._show_in_folder(session)
         elif chosen == act_rename:
-            new_name, ok = QInputDialog.getText(self, "Sekme Adını Değiştir", "Yeni ad:", text=session.title)
-            if ok and new_name.strip():
-                session.title = new_name.strip()
-                self.refresh_doc_tabs()
-                if session is self.active_session:
-                    self.refresh_doc_tabs()
+            self._rename_doc(session)
         elif chosen == act_copy:
             QApplication.clipboard().setText(session.path)
             self.status.setText("Dosya yolu panoya kopyalandı.")
+        elif chosen == act_saveall:
+            self.save_all()
         elif chosen == act_close:
-            self.close_session(idx)
+            self.close_session(self.sessions.index(session))
+        elif chosen == act_others:
+            self._close_sessions(others)
+        elif chosen == act_right:
+            self._close_sessions(right)
 
     def _on_tab_changed(self, index):
         if 0 <= index < len(self.sessions) and self.sessions[index] is not self.active_session:
             self.switch_session(index)
 
-    def switch_session(self, idx):
-        self.active_session = self.sessions[idx]
-        self.status.reset()
+    def switch_session(self, idx, scroll=True):
+        self._finish_text_edit()
+        target = self.sessions[idx]
+        if self._comparing() and scroll and self.view._session is not target:
+            for pane in self._panes():               # öbür panelde zaten açık: o paneli etkinleştir
+                if pane.session is target:
+                    self._activate_pane(pane)
+                    return
+        self.active_session = target
+        self._mru = [self.active_session] + [t for t in self._mru if t is not self.active_session]
         self.undo_group.setActiveStack(self.active_session.undo_stack)
         self._build_thumbnails()
         self._build_toc()
-        self.goto_page(self.active_session.current_page)
+        self.goto_page(self.active_session.current_page, scroll=scroll)
         self.refresh_doc_tabs()
         self._refresh_number_label()
         self.refresh_doc_tabs()
@@ -945,6 +1142,12 @@ class MainWindow(
         if hasattr(self, "pane_left"):
             self.pane_left.refresh_sessions()
             self.pane_right.refresh_sessions()
+        if self._pagegrid_on:
+            self.pagegrid.set_session(self.active_session)
+            self.pagegrid.select_pages([self.active_session.current_page])
+        if self._comparing():
+            for pane in self._panes():
+                pane.refresh_sessions()
 
     @staticmethod
     def _is_dirty(s):
@@ -991,35 +1194,89 @@ class MainWindow(
     def close_session(self, idx, confirm=True):
         if not (0 <= idx < len(self.sessions)):
             return
+        if confirm and self.sessions[idx].pinned:
+            r = QMessageBox.question(self, "Sabitlenmiş sekme",
+                                     f"'{self.sessions[idx].title}' sabitlenmiş. Yine de kapatılsın mı?")
+            if r != QMessageBox.StandardButton.Yes:
+                return
         if confirm and not self._confirm_discard(self.sessions[idx]):
             return
         closing = self.sessions[idx]
         self._drop_draft(closing)
-        was_active = closing is self.active_session
-        self.sessions.pop(idx)
-        self.undo_group.removeStack(closing.undo_stack)
+        self._detach_session(closing)
         closing.close()
-        if self._pair_pending and self._pair_pending[0].session is closing:
-            self._pair_pending = None
-            self._refresh_number_label()
-        if not self.sessions:
-            self.active_session = None
-            self._refresh_forms()
-            self._set_ui_enabled(False)
-            self.thumb_list.clear()
-            self.toc_tree.clear()
-            self.view.render_page(None, None)
-            self._update_page_label(-1, 0)
-            self.status.setText("Tüm belgeler kapatıldı.")
-            self.refresh_doc_tabs()
-            return
-        if was_active:
-            new_idx = min(idx, len(self.sessions) - 1)
-            self.refresh_doc_tabs()
-            self.switch_session(new_idx)
-        else:
-            self.refresh_doc_tabs()
 
+
+    def _overview(self) -> bool:
+        """Düzenleyici yerine masalardan biri (Görsel / Sayfa Masası, Tuval) mı görünüyor?"""
+        return self._gallery_on or self._pagegrid_on or self._desk_on
+
+    def _show_center(self):
+        """Bayraklara göre orta alanı ve ona bağlı çubukları gösterir."""
+        has = bool(self.sessions)
+        if not has and not self._gallery_on:            # belge yokken yer hep tuvaldir
+            self._desk_on, self._pagegrid_on = True, False
+        self.center_stack.setCurrentIndex(2 if self._gallery_on else 3 if self._pagegrid_on
+                                          else 4 if self._desk_on else 1 if has else 0)
+        self.side.setVisible(not (self._desk_on or self._gallery_on))
+        self.btn_desk.setChecked(self._desk_on)
+        desk = self._desk_on
+        tabs = self.act_tabs.isChecked()
+        self._brand.setVisible(desk)
+        self.btn_desk.setVisible(not desk)
+        for w in (self.btn_export, self.btn_save, self.btn_drag):
+            w.setVisible(not desk and not self._gallery_on)
+        self.crumb.setVisible(not desk and not tabs)
+        self._find_gap.setVisible(desk)                 # düzenleyicide soldaki payı belge adı doldurur
+        self._find_gap2.setVisible(not tabs)
+        self.btn_find.setMaximumWidth(220 if tabs else 430)
+        QTimer.singleShot(0, self._fit_find)
+        self._layout_overlays()
+
+    def _fit_find(self):
+        """Arama kutusu daralınca yazısı kısalır, kısayol etiketi gizlenir."""
+        wide = self.btn_find.width() >= 290
+        self.btn_find.setText("  Ne yapmak istiyorsunuz?" if wide else "  Ara")
+        self._find_key.setVisible(wide)
+
+    def _place_view_bar(self):
+        """Sağ alttaki çubuk; yer darsa araç çubuğunun, gerekirse özellik çubuğunun üstüne çıkar."""
+        W, H = self.workspace.width(), self.workspace.height()
+        x, y = W - self.view_bar.width() - 12, H - self.view_bar.height() - 10
+        if not self._bars_inline:
+            y = self.capsule.y() - self.view_bar.height() - 8
+        if self.prop_bar.isVisible() and QRect(QPoint(x, y), self.view_bar.size()).intersects(self.prop_bar.geometry()):
+            y = self.prop_bar.y() - self.view_bar.height() - 8
+        self.view_bar.move(x, y)
+        self.view_bar.raise_()
+
+    def _toast_lift(self) -> int:
+        if self._desk_on:
+            return self.desk.height() - self.desk.zoom_bar.y()
+        return self.workspace.height() - self.view_bar.y() if self.view_bar.isVisible() else 0
+
+    def _sync_tool_buttons(self):
+        """Araç düğmesini, çeşidini ve başlığı etkin araca göre işaretler."""
+        g = TOOL_GROUP_OF[self.state.tool]
+        for k, b in self.group_buttons.items():
+            b.setChecked(k == g)
+        for k, b in self._variant_buttons.items():
+            b.setChecked(k == self.state.tool)
+
+    def _sel_image_op(self, op, ann=None):
+        """Seçili resmi döndürür / çevirir (geri alınabilir)."""
+        s = self.active_session
+        ann = ann or self._sel_ann
+        if not s or not isinstance(ann, ImageAnnotation):
+            return
+        page = self.view.page_of_annotation(ann)
+        s.undo_stack.push(ImageTransformCommand(s, s.current_page if page is None else page, ann, op,
+                                                on_change=self._on_session_change))
+
+    def _color_group(self, g, color):
+        g.color = color
+        g.update()
+        self.desk.touch()
 
     # =====================================================================
     # Küçük resimler / İçindekiler / sayfa gösterimi / yakınlaştırma
@@ -1031,6 +1288,7 @@ class MainWindow(
     # Kapatma
     # =====================================================================
     def closeEvent(self, event):
+        self._finish_text_edit()
         dirty = [s for s in self.sessions if self._is_dirty(s)]
         if len(dirty) > 1:
             box = QMessageBox(self)
@@ -1065,10 +1323,22 @@ class MainWindow(
             share.stop()                         # sunucu kapalı/gizli pencerede de durur (closeEvent gelmeyebilir)
             share.close()
         self.shutdown_background()              # zamanlayıcılar durur, arka plan işleri beklenir
+        others = [w for w in MainWindow.windows if w is not self]
+        if not others:                          # son pencere: açık sekmeler hatırlanır
+            self._save_session_state()
+        if self._gallery_state_loaded:
+            self.gallery.flush_state()
+        self._save_desk_layout()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("sidePanelOpen", self.side.is_open() or not self.sessions and self._side_was_open)
+        for v in self._views():
+            v.render_page(None, None)
         for s in self.sessions:
             s.close()
+        self.sessions, self.active_session = [], None
+        if self in MainWindow.windows:
+            MainWindow.windows.remove(self)
+            MainWindow._closed_windows.append(self)
         super().closeEvent(event)
 
 
@@ -1116,12 +1386,14 @@ def _listen_for_instances(win):
             done[0] = True
             paths = [p for p in buf.decode("utf-8", "replace").splitlines()
                      if p.strip() and os.path.isfile(p)]
+            target = next((w for w in MainWindow.windows if w.isActiveWindow()),
+                          MainWindow.windows[0] if MainWindow.windows else win)
             if paths:
-                win.open_paths(paths)
-            if win.isMinimized():
-                win.showNormal()
-            win.raise_()
-            win.activateWindow()
+                target.open_paths(paths, to_editor=len(paths) == 1)
+            if target.isMinimized():
+                target.showNormal()
+            target.raise_()
+            target.activateWindow()
             sock.deleteLater()
 
         sock.readyRead.connect(read)
@@ -1143,6 +1415,9 @@ def main():
     if "--selftest" in sys.argv:
         import selftest
         sys.exit(selftest.run(sys.argv))
+    if sys.platform == "win32":           # görev çubuğunda Python'un değil Tuval'in simgesi görünsün
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Tuval.Masaustu")
     app = QApplication(sys.argv)
     files = [os.path.abspath(a) for a in sys.argv[1:] if os.path.isfile(a)]
     if _send_to_running_instance(files):
@@ -1161,7 +1436,14 @@ def main():
     win.show()
     if files:
         QTimer.singleShot(0, lambda: win.open_paths(files))
-    QTimer.singleShot(600, win.startup_checks)        # taşıma önerisi, kapanmayan belgeler, otomatik kurtarma
+    else:
+        win.open_desk()
+
+    def after_show():
+        win.startup_checks()                          # taşıma önerisi, kapanmayan belgeler, otomatik kurtarma
+        if not files:
+            win.offer_restore_session()               # sıra önemli: iki soru üst üste açılmasın
+    QTimer.singleShot(400, after_show)
     sys.exit(app.exec())
 
 

@@ -1,7 +1,8 @@
 """
 ui/sidepanel.py
 ===============
-Sol kenar: ince ikon şeridi + yanında kayarak açılan panel.
+Sol kenar: adlı simge şeridi + yanında kayarak açılan panel. İçeriği olmayan
+sayfaların (içindekiler, yorumlar, formlar…) düğmesi gizlenir: `set_available`.
 
 Şeritteki bir ikona tıklayınca ilgili sayfa panelde açılır; aynı ikona
 tekrar tıklayınca panel kapanır. Açılıp kapanma kısa bir animasyonla olur.
@@ -32,12 +33,11 @@ class SidePanel(QWidget):
 
         self.rail = QFrame()
         self.rail.setObjectName("sideRail")
-        self.rail.setFixedWidth(52)
+        self.rail.setFixedWidth(74)
         self._rail_lay = QVBoxLayout(self.rail)
-        self._rail_lay.setContentsMargins(6, 10, 6, 10)
+        self._rail_lay.setContentsMargins(4, 10, 4, 10)
         self._rail_lay.setSpacing(4)
         self._rail_lay.addStretch(1)
-        self._bottom_index = 0          # alt bölüm için ekleme noktası
         h.addWidget(self.rail)
 
         self.panel = QFrame()
@@ -57,6 +57,8 @@ class SidePanel(QWidget):
         self._buttons: Dict[str, QToolButton] = {}
         self._pages: Dict[str, int] = {}
         self._titles: Dict[str, str] = {}
+        self._widths: Dict[str, int] = {}
+        self._empty = set()                # içeriği olmayan sayfalar (düğmesi gizli)
         self._current = ""
         self._anim = QPropertyAnimation(self.panel, b"maximumWidth", self)
         self._anim.setDuration(180)
@@ -64,33 +66,36 @@ class SidePanel(QWidget):
         self._anim.finished.connect(self._on_anim_finished)
 
     # -- kurulum ---------------------------------------------------------------
-    def _rail_button(self, icon_name: str, tooltip: str) -> QToolButton:
+    def add_page(self, key: str, icon_name: str, title: str, widget: QWidget, label: str = "") -> QToolButton:
         b = QToolButton()
         b.setObjectName("railBtn")
         b.setIcon(icon(icon_name, "toggle"))
         b.setIconSize(QSize(20, 20))
-        b.setFixedSize(40, 40)
-        b.setToolTip(tooltip)
+        b.setText(label or title)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        b.setFixedSize(66, 50)
+        b.setToolTip(title)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
-        return b
-
-    def add_page(self, key: str, icon_name: str, title: str, widget: QWidget) -> QToolButton:
-        b = self._rail_button(icon_name, title)
         b.setCheckable(True)
         b.clicked.connect(lambda _=False, k=key: self.toggle(k))
-        self._rail_lay.insertWidget(self._rail_lay.count() - 1 - self._bottom_index, b,
-                                    0, Qt.AlignmentFlag.AlignHCenter)
+        self._rail_lay.insertWidget(self._rail_lay.count() - 1, b, 0, Qt.AlignmentFlag.AlignHCenter)
         self._buttons[key] = b
         self._pages[key] = self.stack.addWidget(widget)
         self._titles[key] = title
         return b
 
-    def add_bottom_button(self, icon_name: str, tooltip: str, slot) -> QToolButton:
-        b = self._rail_button(icon_name, tooltip)
-        b.clicked.connect(slot)
-        self._rail_lay.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
-        self._bottom_index += 1
-        return b
+    def set_width(self, key: str, width: int) -> None:
+        self._widths[key] = width
+
+    def set_available(self, key: str, on: bool) -> None:
+        """İçeriği olmayan sayfanın düğmesi şeritte durmaz (o sayfa açıksa kapanana dek kalır)."""
+        (self._empty.discard if on else self._empty.add)(key)
+        self._buttons[key].setVisible(on or key == self._current)
+
+    def _sync_buttons(self) -> None:
+        for k, b in self._buttons.items():
+            b.setChecked(k == self._current)
+            b.setVisible(k not in self._empty or k == self._current)
 
     def page_buttons(self):
         return list(self._buttons.values())
@@ -98,6 +103,9 @@ class SidePanel(QWidget):
     # -- durum ---------------------------------------------------------------
     def current(self) -> str:
         return self._current
+
+    def _width(self) -> int:
+        return self._widths.get(self._current, PANEL_WIDTH)
 
     def is_open(self) -> bool:
         return bool(self._current)
@@ -109,19 +117,17 @@ class SidePanel(QWidget):
         self._current = key
         self.stack.setCurrentIndex(self._pages[key])
         self.title.setText(self._titles[key])
-        for k, b in self._buttons.items():
-            b.setChecked(k == key)
+        self._sync_buttons()
         self.panel.show()
-        if not was_open:
-            self._animate_to(PANEL_WIDTH, animate)
+        if not was_open or self._anim.endValue() != self._width():
+            self._animate_to(self._width(), animate)
         self.pageChanged.emit(key)
 
     def collapse(self, animate: bool = True) -> None:
         if not self.is_open():
             return
         self._current = ""
-        for b in self._buttons.values():
-            b.setChecked(False)
+        self._sync_buttons()
         self._animate_to(0, animate)
         self.pageChanged.emit("")
 
@@ -134,6 +140,7 @@ class SidePanel(QWidget):
     def _animate_to(self, width: int, animate: bool) -> None:
         self._anim.stop()
         if not animate:
+            self._anim.setEndValue(width)
             self.panel.setMaximumWidth(width)
             self._on_anim_finished()
             return
@@ -145,4 +152,4 @@ class SidePanel(QWidget):
         if not self.is_open():
             self.panel.hide()
         else:
-            self.panel.setMaximumWidth(PANEL_WIDTH)
+            self.panel.setMaximumWidth(self._width())

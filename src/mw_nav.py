@@ -80,6 +80,7 @@ class NavMixin:
         if not s:
             return
         toc = s.pdf.toc()
+        self.side.set_available("toc", bool(toc))
         if not toc:
             item = QTreeWidgetItem(["(İçindekiler yok)"])
             item.setFlags(Qt.ItemFlag.NoItemFlags)
@@ -107,13 +108,14 @@ class NavMixin:
         if row >= 0 and self.active_session and row != self.active_session.current_page:
             self.goto_page(row)
 
-    def goto_page(self, index):
+    def goto_page(self, index, scroll=True):
         s = self.active_session
         if not s:
             return
         index = max(0, min(index, s.pdf.page_count - 1))
         s.current_page = index
-        self.view.show_page(s, index, invert=self.night_mode)
+        self.view.show_page(s, index, invert=self.night_mode, scroll=scroll)
+        self._sync_other_views(s)
         self._after_page_change(index)
 
     def _on_view_page_changed(self, index):
@@ -141,26 +143,21 @@ class NavMixin:
             self._scan_current_page_for_edit()
 
     def fit_width(self):
-        if self.active_session:
+        if self._desk_on:
+            self.desk.fit()
+        elif self.active_session:
             self.view.fit_width()
 
     def fit_page(self):
-        if self.active_session:
+        if self._desk_on:
+            self.desk.fit()
+        elif self.active_session:
             self.view.fit_page()
 
     def _sync_zoom_slider(self, zoom=None):
         self._zoom = self.view.zoom() if zoom is None else zoom
         pct = int(round(self._zoom * 100))
-        self.zoom_slider.blockSignals(True)
-        self.zoom_slider.setValue(max(self.zoom_slider.minimum(), min(self.zoom_slider.maximum(), pct)))
-        self.zoom_slider.blockSignals(False)
-        self.lbl_zoom.setText(f"{pct}%")
-
-    def _on_zoom_slider_changed(self, value):
-        self._apply_zoom_percent(value)
-
-    def _apply_zoom_percent(self, pct):
-        self.view.set_zoom(pct / 100.0)
+        self.lbl_zoom.setText(f"%{pct}")
 
     # =====================================================================
     # Arama (Ctrl+F)
@@ -265,12 +262,14 @@ class NavMixin:
     def _on_session_change(self, session, page):
         """Tüm QUndoCommand'ların ortak geri çağrısı: ilgili görünümleri
         tazeler (ana sayfa + karşılaştırma panelleri + katmanlar)."""
-        for pane in (self.pane_left, self.pane_right):
-            if pane.session is session and pane.page == page:
-                pane._render()
+        if self._win(session) is not self:
+            self._win(session)._on_session_change(session, page)
+            return
+        for v in self._views():
+            if v._session is session:
+                v.refresh_page(page)
         if self.active_session is session:
-            self.view.refresh_page(page)
-            if page == session.current_page:
+            if page == session.current_page and not self._desk_on:
                 self.refresh_layers_panel()
             else:
                 self.refresh_comments_panel()

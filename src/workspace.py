@@ -51,8 +51,8 @@ def configure(settings) -> None:
 def _store():
     global _settings
     if _settings is None:
-        from PySide6.QtCore import QSettings
-        _settings = QSettings("PDFAnnotator", "PDFAnnotator")
+        from appinfo import app_settings
+        _settings = app_settings()
     return _settings
 
 

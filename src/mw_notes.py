@@ -35,6 +35,8 @@ class NotesMixin:
             for pidx in sorted(s.annotations):
                 notes += [(pidx, a) for a in s.annotations[pidx] if isinstance(a, NoteAnnotation)]
         self.comments.set_notes(notes)
+        self.side.set_available("comments", bool(notes))
+        self.side.set_available("layers", bool(s and any(s.annotations.values())))
 
     def _note_page(self, ann):
         s = self.active_session

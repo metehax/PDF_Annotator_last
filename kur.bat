@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 echo ==============================================
-echo  PDF Annotator - Kurulum
+echo  Tuval - Kurulum
 echo ==============================================
 
 set "PY="
@@ -31,12 +31,12 @@ call :indir tur
 call :indir eng
 
 echo [4/4] Masaustu kisayolu olusturuluyor...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'PDF Annotator.lnk')); $s.TargetPath=(Resolve-Path '.venv\Scripts\pythonw.exe').Path; $s.Arguments='src\main_window.py'; $s.WorkingDirectory=(Get-Location).Path; $s.Save() } catch { exit 1 }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Tuval.lnk')); $s.TargetPath=(Resolve-Path '.venv\Scripts\pythonw.exe').Path; $s.Arguments='src\main_window.py'; $s.IconLocation=(Resolve-Path 'src\ui\tuval.ico').Path; $s.WorkingDirectory=(Get-Location).Path; $s.Save() } catch { exit 1 }"
 if errorlevel 1 echo Kisayol olusturulamadi, calistir.bat dosyasini kullanabilirsiniz.
 
 echo.
 echo Kurulum tamamlandi. Uygulamayi calistir.bat ile ya da masaustundeki
-echo "PDF Annotator" kisayoluyla acabilirsiniz.
+echo "Tuval" kisayoluyla acabilirsiniz.
 pause
 exit /b 0
 

@@ -60,7 +60,7 @@ class Command:
     icon_name: Optional[str] = None
     shortcut: str = ""
     qicon: Optional[QIcon] = None
-    keywords: str = ""                 # eş anlamlılar: başlıkta geçmese de aramada bulunur
+    keywords: str = ""                 # adında geçmeyen aranabilir sözcükler (sansür -> Karart)
 
 
 class CommandPalette(QFrame):
@@ -69,7 +69,9 @@ class CommandPalette(QFrame):
     WIDTH = 580
     commandRun = Signal(str)           # çalıştırılan komutun başlığı ("son kullanılanlar" için)
 
-    def __init__(self, host: QWidget, provider: Callable[[str], List[Command]]):
+    def __init__(self, host: QWidget, provider: Callable[[str], List[Command]],
+                 placeholder: str = "Ne yapmak istiyorsunuz? (ör. döndür, filigran, sayfa 12)",
+                 empty_text: str = "Eşleşen komut yok"):
         super().__init__(host)
         self.setObjectName("palette")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -80,7 +82,7 @@ class CommandPalette(QFrame):
         v.setSpacing(6)
         self.edit = QLineEdit()
         self.edit.setObjectName("paletteEdit")
-        self.edit.setPlaceholderText("Komut ara… (ör. döndür, filigran, ocr, sayfa 12)")
+        self.edit.setPlaceholderText(placeholder)
         self.edit.addAction(icon("search"), QLineEdit.ActionPosition.LeadingPosition)
         self.edit.textChanged.connect(self._refresh)
         self.edit.installEventFilter(self)
@@ -91,7 +93,7 @@ class CommandPalette(QFrame):
         self.list.itemActivated.connect(self._run_item)
         self.list.itemClicked.connect(self._run_item)
         v.addWidget(self.list)
-        self.empty = QLabel("Eşleşen komut yok")
+        self.empty = QLabel(empty_text)
         self.empty.setObjectName("hint")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(self.empty)

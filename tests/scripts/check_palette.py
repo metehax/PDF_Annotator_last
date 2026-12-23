@@ -56,7 +56,7 @@ miss = [a.text() for a in acts if a.text().replace("&", "").rstrip("…").strip(
         " | ".join(titles).replace(" (açık)", "")]
 check("etkin her menü eylemi palette", not miss, str(miss[:5]))
 
-for q, want in (("kopyala", "Metin Seç"), ("ocr", "Otomatik OCR"), ("karart", "Gizle"), ("sansür", "Gizle"),
+for q, want in (("kopyala", "Metin seç"), ("ocr", "Otomatik OCR"), ("karart", "Karart"), ("sansür", "Karart"),
                 ("imzala", "imza"), ("autosave", "Otomatik kaydet"), ("şifre", "Parola"),
                 ("hepsini kaydet", "Tümünü kaydet"), ("hareket", "Animasyon"), ("aynı konum", "aynı yere"),
                 ("mühür", "Damga"), ("docx", "Word"), ("telefon", "Telefonla aktar"), ("tüm sayfalar", "aynı yere")):

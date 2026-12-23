@@ -102,7 +102,7 @@ def pump(until=None, limit=60000, ms=100):
 from PySide6.QtGui import QAction
 texts = [a.text() for a in w.findChildren(QAction)]
 check("menü: Tara…", "Tara…" in texts)
-check("üst çubukta Tara düğmesi", w.btn_scan.text() == "Tara")
+check("boş tuvalde Tara kısayolu", w.welcome.cards["scan"].text() == "Tara")
 
 # kaynak seçici
 d0 = ScanSourceDialog(w, 0, 0)

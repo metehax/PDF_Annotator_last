@@ -2,13 +2,17 @@
 imzadan sonra yapılan değişikliklerin denetimi."""
 import datetime as _dt
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, fields as _dc_fields
 from typing import List, Optional, Tuple
 
+from pyhanko.pdf_utils import generic
 from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.layout import BoxConstraints
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign import fields, signers
+from pyhanko.sign.signers.constants import DEFAULT_SIGNING_STAMP_STYLE
 from pyhanko.sign.validation import validate_pdf_signature
+from pyhanko.stamp import TextStamp, TextStampStyle
 from pyhanko_certvalidator import ValidationContext
 
 # kendinden imzalı sertifika vb. için pyhanko konsola iz basmasın; sonuç raporda
@@ -48,31 +52,77 @@ def sign_pdf(src: str, out: str, pfx: str, password: str, field: Optional[str] =
              new_box: Optional[Tuple[int, Tuple[float, float, float, float]]] = None,
              reason: str = "", location: str = "") -> str:
     """src'yi artımlı olarak imzalayıp out'a yazar. field: mevcut boş alan adı;
-    new_box: (sayfa, (x0, y0, x1, y1) sol-üst kökenli pt) görünür yeni alan;
+    new_box: (sayfa, (x0, y0, x1, y1) GÖRÜNEN sayfa pt'si) görünür yeni alan;
     ikisi de yoksa görünmez imza. İmzalayanın adını döner."""
     signer = load_signer(pfx, password)
     with open(src, "rb") as f:
         w = IncrementalPdfFileWriter(f, strict=False)
-        if not field:
+        rot = 0
+        if field:
+            rot = _field_rotation(src, field)
+        else:
             field = _unique_field(w)
             if new_box is not None:
-                pidx, (x0, y0, x1, y1) = new_box
-                h = _page_height(src, pidx)
-                spec = fields.SigFieldSpec(field, on_page=pidx, box=(x0, h - y1, x1, h - y0))
+                pidx, visible = new_box
+                box, rot = _pdf_box(src, pidx, visible)
+                spec = fields.SigFieldSpec(field, on_page=pidx, box=box)
             else:
                 spec = fields.SigFieldSpec(field)
             fields.append_signature_field(w, spec)
         meta = signers.PdfSignatureMetadata(field_name=field, reason=reason or None,
                                             location=location or None, md_algorithm="sha256")
         with open(out, "wb") as o:
-            signers.PdfSigner(meta, signer=signer).sign_pdf(w, output=o)
+            signers.PdfSigner(meta, signer=signer, stamp_style=_stamp_style(rot)).sign_pdf(w, output=o)
     return signer_name(signer)
 
 
-def _page_height(path: str, pidx: int) -> float:
-    import fitz
+def _pdf_box(path: str, pidx: int, visible) -> Tuple[Tuple[float, float, float, float], int]:
+    """Görünen sayfadaki kutuyu PDF kullanıcı uzayına (sol-alt köken; döndürme, kırpma ve
+    MediaBox kayması dahil) çevirir; sayfanın döndürmesiyle birlikte döner."""
+    import pymupdf as fitz
     with fitz.open(path) as d:
-        return float(d[pidx].mediabox.height)
+        page = d[pidx]
+        r = (fitz.Rect(visible) * page.derotation_matrix).normalize()
+        pos, top = page.cropbox_position, page.mediabox.y1
+        return ((r.x0 + pos.x, top - pos.y - r.y1, r.x1 + pos.x, top - pos.y - r.y0),
+                int(page.rotation) % 360)
+
+
+def _field_rotation(path: str, name: str) -> int:
+    import pymupdf as fitz
+    with fitz.open(path) as d:
+        for page in d:
+            if any(w.field_name == name for w in page.widgets()):
+                return int(page.rotation) % 360
+    return 0
+
+
+class _RotatedStamp(TextStamp):
+    """İmza görünümünü, döndürülmüş sayfada dik okunacak şekilde /Matrix ile çevirir."""
+
+    def as_form_xobject(self):
+        xobj = super().as_form_xobject()
+        c, s = {90: (0, 1), 180: (-1, 0), 270: (0, -1)}[self.style.rot]
+        xobj[generic.pdf_name("/Matrix")] = generic.ArrayObject(
+            generic.NumberObject(v) for v in (c, s, -s, c, 0, 0))
+        return xobj
+
+
+@dataclass(frozen=True)
+class _RotatedStampStyle(TextStampStyle):
+    rot: int = 90
+
+    def create_stamp(self, writer, box, text_params):
+        if self.rot in (90, 270):
+            box = BoxConstraints(width=box.height, height=box.width)
+        return _RotatedStamp(writer=writer, style=self, box=box, text_params=text_params)
+
+
+def _stamp_style(rot: int):
+    base = DEFAULT_SIGNING_STAMP_STYLE
+    if not rot:
+        return base
+    return _RotatedStampStyle(rot=rot, **{f.name: getattr(base, f.name) for f in _dc_fields(base)})
 
 
 def _unique_field(w) -> str:

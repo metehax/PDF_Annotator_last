@@ -8,52 +8,37 @@ MainWindow bu mixin'i miras alır; yöntemler `self` üzerinden ana pencerenin d
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Dict
 
-
-import workspace
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIntValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QMenu, QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabBar,
-    QToolButton, QTreeWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu, QPushButton,
+    QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QToolButton, QTreeWidget, QVBoxLayout, QWidget,
 )
 
-from views import ComparePane, PDFView
-from fonts import FONT_FAMILIES
-from models import RedactionAnnotation
-from ui import theme as ui_theme
-from ui.icons import icon, pixmap as icon_pixmap
-from ui.overlays import FloatingBar
-from ui.comments import CommentsPanel
-from ui.compare import CompareDiffPanel
-import textdiff
+import appinfo
 import forms
+import workspace
+from models import RedactionAnnotation
+from mw_common import CANVAS_BOTTOM_INSET, TOOL_GROUPS, TOOL_KEYS, TOOL_NAMES, TOOLS
+from ui import theme as ui_theme
+from ui.comments import CommentsPanel
+from ui.doctabs import DocTabBar
+from ui.dragout import DragOutButton
 from ui.formui import FormsPanel
+from ui.icons import icon, logo_pixmap
+from ui.overlays import FloatingBar
 from ui.redactopts import RedactOptions
 from ui.sidepanel import SidePanel
+from ui.toast import StatusPill
 from ui.toolhelp import InfoButton
-from ui.dragout import DragOutButton
-from ui.widgets import StatusMessage, ThumbnailDelegate
-from ui.ocrdialog import _OcrTask
-from mw_common import CANVAS_TOP_INSET, TOOLS, TOOL_KEYS, TOOL_NAMES
+from ui.widgets import ThumbnailDelegate
+from views import ComparePane, PDFView
 
 
 class BuildMixin:
     # -- ortak küçük yapı taşları ------------------------------------------
-    def _framed(self, widget, title):
-        frame = QFrame()
-        frame.setObjectName("sectionFrame")
-        lay = QVBoxLayout(frame)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(4)
-        cap = QLabel(title)
-        cap.setObjectName("sectionTitle")
-        lay.addWidget(cap)
-        lay.addWidget(widget, 1)
-        return frame
-
     def _slider_row(self, label, lo, hi, val, setter, suffix=""):
         row = QWidget()
         h = QHBoxLayout(row)
@@ -63,6 +48,7 @@ class BuildMixin:
         s = QSlider(Qt.Orientation.Horizontal)
         s.setMinimum(lo); s.setMaximum(hi); s.setValue(val)
         s.setFixedWidth(96)
+        self._prop_sliders.append(s)
         h.addWidget(s)
         val_lbl = QLabel(f"{val}{suffix}")
         val_lbl.setObjectName("valueLbl")
@@ -99,33 +85,19 @@ class BuildMixin:
         h.addWidget(combo)
         return row
 
-    def _font_row(self):
-        row = QWidget()
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(6)
-        h.addWidget(QLabel("Yazı tipi"))
-        combo = QComboBox()
-        for fam in FONT_FAMILIES:
-            combo.addItem(fam)
-        combo.setCurrentText(self.state.font_family)
-        combo.setMinimumWidth(140)
-        combo.currentTextChanged.connect(lambda t: setattr(self.state, "font_family", t))
-        h.addWidget(combo)
-        self.font_combo_panel = combo
-        return row
-
     def _color_row(self, label, attr):
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(6)
-        h.addWidget(QLabel(label))
+        lbl = QLabel(label)
+        self._text_labels.append(lbl)
+        h.addWidget(lbl)
         btn = QPushButton()
         btn.setObjectName("colorbtn")
         btn.setFixedSize(28, 22)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setToolTip("Renk seç")
+        btn.setToolTip(label if "renk" in label.lower() else f"{label} rengi")
         color = getattr(self.state, attr)
         btn.setStyleSheet(f"background:{color.name()};")
         btn.clicked.connect(lambda: self._pick_color(attr))
@@ -159,12 +131,6 @@ class BuildMixin:
             (btn.toggled if checkable else btn.clicked).connect(slot)
         return btn
 
-    def _vsep(self):
-        line = QFrame()
-        line.setObjectName("sep")
-        line.setFixedWidth(1)
-        return line
-
     # -- menüler ------------------------------------------------------------
     def _action(self, menu, icon_name, text, slot, shortcut=None, needs_doc=True,
                 checkable=False):
@@ -197,10 +163,12 @@ class BuildMixin:
         self.act_autosave = A(m_file, "reset", "Otomatik kaydet",
                               self.set_autosave, checkable=True, needs_doc=False)
         self.act_autosave.setToolTip("Değişen PDF'leri 30 sn'de bir özgün dosyanın üzerine yazar")
-        self.act_autosave.setChecked(workspace.autosave_overwrite())
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setInterval(30000)
         self._autosave_timer.timeout.connect(self._autosave_tick)
+        self.act_autosave.blockSignals(True)            # kayıtlı ayar yansıtılıyor; bildirim çıkmasın
+        self.act_autosave.setChecked(workspace.autosave_overwrite())
+        self.act_autosave.blockSignals(False)
         if self.act_autosave.isChecked():
             self._autosave_timer.start()
         m_exp = m_file.addMenu(icon("download"), "Dışa aktar")
@@ -216,13 +184,16 @@ class BuildMixin:
         A(m_exp, "images", "Tüm sayfaları PNG (klasöre)", lambda: self.export_all_pages_images("png"))
         m_share = m_file.addMenu(icon("share"), "Paylaş")
         self._doc_controls.append(m_share.menuAction())
+        if not appinfo.KURUMSAL:
+            A(m_share, "phone", "Telefona gönder (QR)…", self.open_share_send)
         A(m_share, "cloud", "Bulut klasörüne kaydet…", self.share_cloud)
         A(m_share, "folder_open", "Dosya konumunu aç", self.share_reveal)
         m_file.addSeparator()
         m_in = m_file.addMenu(icon("scan"), "Tara ve içe aktar")
         A(m_in, "scan", "Tara…", self.scan_command, needs_doc=False)
         A(m_in, "image_pdf", "Görselleri PDF'e çevir…", self.images_to_pdf, needs_doc=False)
-        A(m_in, "phone", "Telefonla aktar (QR)…", self.open_share, needs_doc=False)
+        if not appinfo.KURUMSAL:
+            A(m_in, "phone", "Telefonla aktar (QR)…", self.open_share, needs_doc=False)
         m_split = m_file.addMenu(icon("merge"), "Birleştir ve böl")
         A(m_split, "merge", "Birleştir…", self.merge_pdfs, needs_doc=False)
         A(m_split, "pages", "Böl…", self.split_pdfs, needs_doc=False)
@@ -231,10 +202,11 @@ class BuildMixin:
         m_file.addSeparator()
         A(m_file, "printer", "Yazdır…", self.print_document, "Ctrl+P")
         m_file.addSeparator()
-        A(m_file, "project", "Projeyi kaydet (JSON)…", self.save_project)
-        A(m_file, "folder", "Proje aç (JSON)…", self.open_project, needs_doc=False)
+        m_proj = m_file.addMenu(icon("project"), "Proje")
+        A(m_proj, "project", "Projeyi kaydet (JSON)…", self.save_project)
+        A(m_proj, "folder", "Proje aç (JSON)…", self.open_project, needs_doc=False)
         m_file.addSeparator()
-        A(m_file, "close", "Sekmeyi kapat", lambda: self.close_session(self.doc_tabbar.currentIndex()),
+        A(m_file, "close", "Belgeyi kapat", self.close_current,
           "Ctrl+W")
         A(m_file, "exit", "Çıkış", self.close, "Ctrl+Q", needs_doc=False)
 
@@ -253,37 +225,54 @@ class BuildMixin:
         A(m_edit, "copy", "Kopyala", self.copy_selected, QKeySequence.StandardKey.Copy)
         A(m_edit, "scissors", "Kes", self.cut_selected, QKeySequence.StandardKey.Cut)
         A(m_edit, "clipboard", "Yapıştır", self.paste_annotations, QKeySequence.StandardKey.Paste)
-        A(m_edit, "select", "Sayfadaki tüm işaretleri seç", self.select_all_annotations, QKeySequence.StandardKey.SelectAll)
+        A(m_edit, "select", "Sayfadaki tüm işaretleri seç", self.select_all_annotations, QKeySequence.StandardKey.SelectAll, needs_doc=False)
         m_edit.addSeparator()
         A(m_edit, "trash", "Seçileni sil", self.delete_selected, QKeySequence.StandardKey.Delete)
         A(m_edit, "file_copy", "Seçili işareti diğer sayfalara uygula…", self.apply_selected_to_pages)
         A(m_edit, "text_select", "Sayfadaki tüm metni kopyala", self.copy_page_text, "Ctrl+Shift+C")
+        A(m_edit, "redact", "Sansürü diğer PDF'lere uygula…", lambda: self.batch_redact(), "Ctrl+Shift+X")
+        A(m_edit, "play", "Otomasyon akışını çalıştır", self.run_flow, "F5", needs_doc=False)
+        A(m_edit, "list", "Hazır akışlar…", self.open_flows, needs_doc=False)
         m_edit.addSeparator()
         A(m_edit, "search", "Bul…", self._focus_search, "Ctrl+F")
         A(m_edit, "sliders", "Komut paleti…", self.open_palette, "Ctrl+K", needs_doc=False)
         A(m_edit, "settings", "Ayarlar…", self.open_preferences, "Ctrl+,", needs_doc=False)
 
         m_view = QMenu("Görünüm", self)
-        A(m_view, "zoom_in", "Yakınlaştır", lambda: self.view.animate_zoom(self.view.zoom() * 1.25), "Ctrl+=")
-        A(m_view, "zoom_out", "Uzaklaştır", lambda: self.view.animate_zoom(self.view.zoom() / 1.25), "Ctrl+-")
-        A(m_view, "one_to_one", "Gerçek boyut (%100)", lambda: self.view.animate_zoom(1.0), "Ctrl+1")
+        A(m_view, "desk", "Tuval (açık belgeler)", self.toggle_desk, "Ctrl+Shift+D", needs_doc=False)
+        A(m_view, "images", "Görsel masası (çok fotoğraf)…", lambda: self.open_gallery(), "Ctrl+Shift+G",
+          needs_doc=False)
+        A(m_view, "layers", "Sayfa masası (tüm sayfalar)", self.toggle_pagegrid, "Ctrl+Shift+P")
+        m_view.addSeparator()
+        m_tabs = m_view.addMenu(icon("list"), "Açık belgeler")
+        A(m_tabs, "list", "Açık belgeler…", self.open_doc_list, "Ctrl+Shift+A", needs_doc=False)
+        A(m_tabs, "reset", "Son kullanılan belgeye geç", self.switch_to_previous_doc, "Ctrl+Tab",
+          needs_doc=False)
+        A(m_tabs, "chevron_right", "Sonraki sekme", lambda: self._step_tab(1), "Ctrl+PgDown", needs_doc=False)
+        A(m_tabs, "chevron_left", "Önceki sekme", lambda: self._step_tab(-1), "Ctrl+PgUp", needs_doc=False)
+        A(m_tabs, "pin", "Sekmeyi sabitle / sabitlemeyi kaldır", self.toggle_pin_current, needs_doc=False)
+        A(m_tabs, "desk", "Belgeyi yeni pencereye taşı", self._tear_off_current, "Ctrl+Shift+N")
+        self.act_tabs = A(m_tabs, "list", "Sekme şeridini göster", self.set_tabs_visible, checkable=True,
+                          needs_doc=False)
+        m_view.addSeparator()
+        A(m_view, "zoom_in", "Yakınlaştır", lambda: self._zoom_step(1.25), "Ctrl+=")
+        A(m_view, "zoom_out", "Uzaklaştır", lambda: self._zoom_step(1 / 1.25), "Ctrl+-")
+        A(m_view, "one_to_one", "Gerçek boyut (%100)", lambda: self._zoom_step(0), "Ctrl+1")
         A(m_view, "fit_width", "Genişliğe sığdır", self.fit_width, "Ctrl+2")
         A(m_view, "fit_page", "Tam sayfa", self.fit_page, "Ctrl+0")
         m_view.addSeparator()
         A(m_view, "fit_page", "Tam ekran", self.toggle_fullscreen, "F11", needs_doc=False)
-        A(m_view, "chevron_right", "Sonraki belge sekmesi", lambda: self._cycle_tab(1), "Ctrl+Tab", needs_doc=False)
-        A(m_view, "chevron_left", "Önceki belge sekmesi", lambda: self._cycle_tab(-1), "Ctrl+Shift+Tab", needs_doc=False)
         A(m_view, "grid", "Kenar paneli", self._toggle_side_panel, "Ctrl+B", needs_doc=False)
         A(m_view, "comment", "Yorumlar paneli", self._show_comments_panel, "Ctrl+Shift+M")
         self.act_night = A(m_view, "contrast", "Gece modu", self.toggle_night_mode, checkable=True)
         self.act_redact_final = A(m_view, "redact", "Sansürün nihai görünümü", self.set_redact_final_view, checkable=True,
                                   needs_doc=False)
+        self.act_redact_final.blockSignals(True)
         self.act_redact_final.setChecked(RedactionAnnotation.final_view)
-        self.act_compare = A(m_view, "compare", "Karşılaştırma modu", self.toggle_compare_mode,
+        self.act_redact_final.blockSignals(False)
+        self.act_compare = A(m_view, "compare", "Karşılaştırma modu (yan yana)", self.toggle_compare_mode,
                              checkable=True)
-        A(m_view, "compare", "Metin farkını göster", self.compare_documents)
-        A(m_view, "chevron_down", "Sonraki metin değişikliği", lambda: self.diff_panel.step(1), "F8")
-        A(m_view, "chevron_up", "Önceki metin değişikliği", lambda: self.diff_panel.step(-1), "Shift+F8")
+        A(m_view, "search", "Sürümleri karşılaştır (farkları bul)…", self.compare_versions, "Ctrl+Alt+D", needs_doc=False)
         m_view.addSeparator()
         A(m_view, "moon", "Açık / koyu tema", self.toggle_theme, "Ctrl+Shift+L", needs_doc=False)
 
@@ -297,6 +286,7 @@ class BuildMixin:
         A(m_pg, "rotate_cw", "Saat yönünde döndür", lambda: self._rotate_current_page(90), "Ctrl+R")
         A(m_pg, "rotate_ccw", "Saatin tersine döndür", lambda: self._rotate_current_page(-90),
           "Ctrl+Shift+R")
+        A(m_pg, "rotate_cw", "Sayfaları toplu döndür…", self.open_rotate_pages)
         m_pg.addSeparator()
         A(m_pg, "crop", "Sayfa kenarlarını kırp…", self.open_crop_pages)
         m_hf = m_doc.addMenu(icon("headfoot"), "Numara, üstbilgi ve filigran")
@@ -320,7 +310,7 @@ class BuildMixin:
         m_doc.addSeparator()
         A(m_doc, "info", "Belge bilgileri…", self.open_doc_info, "Ctrl+D")
         A(m_doc, "eye", "Erişilebilirlik denetimi…", self.open_a11y)
-        A(m_doc, "workflow", "Görsel iş akışı (adım zinciri)…", self.open_workflow, "Ctrl+Shift+W", needs_doc=False)
+        A(m_doc, "workflow", "İş akışı şablonları…", self.open_workflow, "Ctrl+Shift+W", needs_doc=False)
 
         m_form = QMenu("Form", self)
         A(m_form, "form", "Formlar paneli", lambda: self.side.show_page("forms"))
@@ -345,7 +335,8 @@ class BuildMixin:
         m_help = QMenu("Yardım", self)
         A(m_help, "info", "Klavye kısayolları", self._show_shortcuts, "F1", needs_doc=False)
         m_help.addSeparator()
-        A(m_help, "update", "Güncellemeleri denetle…", lambda: self.check_updates(manual=True), needs_doc=False)
+        if not appinfo.KURUMSAL:
+            A(m_help, "update", "Güncellemeleri denetle…", lambda: self.check_updates(manual=True), needs_doc=False)
         A(m_help, "app", "Hakkında", self._show_about, needs_doc=False)
 
         # sağ üstteki "Dışa Aktar" düğmesinin menüsü
@@ -363,13 +354,19 @@ class BuildMixin:
             ("image", "Bu sayfayı JPEG", lambda: self.export_image_current("jpg")),
             ("images", "Tüm sayfaları PNG (klasöre)", lambda: self.export_all_pages_images("png")),
             None,
+            ("phone", "Telefona gönder (QR)…", self.open_share_send),
+            ("cloud", "Bulut klasörüne kaydet…", self.share_cloud),
+            ("folder_open", "Dosya konumunu aç", self.share_reveal),
+            None,
             ("project", "Projeyi kaydet (JSON)", self.save_project),
         ):
             if entry is None:
                 self.export_menu.addSeparator()
                 continue
             icon_name, text, slot = entry
-            self.export_menu.addAction(icon(icon_name), text, slot)
+            if icon_name == "phone" and appinfo.KURUMSAL:
+                continue
+            self._doc_controls.append(self.export_menu.addAction(icon(icon_name), text, slot))
         self._menus = [("Dosya", m_file), ("Düzenle", m_edit), ("Görünüm", m_view),
                        ("Belge", m_doc), ("Form", m_form), ("İmza", m_sign), ("Yardım", m_help)]
         return self._menus
@@ -386,19 +383,54 @@ class BuildMixin:
         self._logo = QLabel()
         h.addWidget(self._logo)
         h.addSpacing(6)
-        for title, menu in self._build_menus():
-            b = QToolButton()
-            b.setObjectName("menuBtn")
-            b.setText(title)
-            b.setMenu(menu)
-            b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            h.addWidget(b)
-        h.addSpacing(12)
+        self._brand = QLabel("Tuval")
+        self._brand.setObjectName("brand")
+        h.addWidget(self._brand)
+        # yedi menü tek düğmede; her komut arama kutusundan da bulunur
+        self.btn_menu = QToolButton()
+        self.btn_menu.setObjectName("menuBtn")
+        self.btn_menu.setIcon(icon("menu"))
+        self.btn_menu.setIconSize(QSize(20, 20))
+        self.btn_menu.setToolTip("Bütün komutlar")
+        self.btn_menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        all_menu = QMenu(self)
+        self.btn_menu.setMenu(all_menu)
+        h.addWidget(self.btn_menu)
+        for _title, menu in self._build_menus():
+            all_menu.addMenu(menu)
+        h.addSpacing(4)
 
-        self.doc_tabbar = QTabBar()
+        self.btn_desk = QToolButton()
+        self.btn_desk.setObjectName("deskBtn")
+        self.btn_desk.setIcon(icon("chevron_left", "toggle"))
+        self.btn_desk.setIconSize(QSize(18, 18))
+        self.btn_desk.setText("Tuval")
+        self.btn_desk.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_desk.setToolTip("Tuvale dön (Ctrl+Shift+D)")
+        self.btn_desk.setCheckable(True)
+        self.btn_desk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_desk.clicked.connect(lambda _=False: self.toggle_desk())
+        h.addWidget(self.btn_desk)
+        self.crumb = QWidget()                      # sekme şeridi kapalıyken: açık belgenin adı
+        ch = QHBoxLayout(self.crumb)
+        ch.setContentsMargins(0, 0, 0, 0)
+        ch.setSpacing(0)
+        self.lbl_crumb = QLabel("|")
+        self.lbl_crumb.setObjectName("pageTotal")
+        self.btn_crumb = QToolButton()
+        self.btn_crumb.setObjectName("crumbBtn")
+        self.btn_crumb.setToolTip("Açık belgeler arasında geçiş (Ctrl+Shift+A)")
+        self.btn_crumb.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_crumb.clicked.connect(lambda _=False: self.open_doc_list())
+        ch.addWidget(self.lbl_crumb)
+        ch.addWidget(self.btn_crumb)
+        ch.addStretch(1)
+        h.addWidget(self.crumb, 1)
+
+        self.doc_tabbar = DocTabBar()
         self.doc_tabbar.setObjectName("doctabs")
-        self.doc_tabbar.setTabsClosable(True)
+        self.doc_tabbar.setTabsClosable(False)      # kapatma düğmesini DocTabBar çizer (tutarlı yer/boyut)
         self.doc_tabbar.setExpanding(False)
         self.doc_tabbar.setMovable(True)
         self.doc_tabbar.setDrawBase(False)
@@ -407,72 +439,55 @@ class BuildMixin:
         self.doc_tabbar.setUsesScrollButtons(True)
         self.doc_tabbar.currentChanged.connect(self._on_tab_changed)
         self.doc_tabbar.tabCloseRequested.connect(self.close_session)
+        self.doc_tabbar.tabBarClicked.connect(self._on_tab_clicked)
+        self.doc_tabbar.tabMoved.connect(self._on_tab_moved)
+        self.doc_tabbar.dropped.connect(self._on_tab_dropped)
+        self._grab_state = None
+        self.doc_tabbar.grabbed.connect(self._on_tab_grabbed)
+        self.doc_tabbar.draggedOut.connect(self._on_tab_dragged_out)
+        self.doc_tabbar.droppedOut.connect(self._on_tab_dropped_out)
         self.doc_tabbar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.doc_tabbar.customContextMenuRequested.connect(self._on_doctab_context_menu)
-        h.addWidget(self.doc_tabbar, 1)
+        h.addWidget(self.doc_tabbar, 4)
+        self._find_gap = QWidget()
+        h.addWidget(self._find_gap, 1)
+        self.btn_find = QPushButton(icon("search"), "  Ne yapmak istiyorsunuz?")
+        self.btn_find.setObjectName("findBox")
+        self.btn_find.setIconSize(QSize(18, 18))
+        self.btn_find.setMinimumWidth(180)
+        self.btn_find.setMaximumWidth(430)
+        self.btn_find.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.btn_find.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_find.setToolTip("Bütün komutlarda ara: filigran, parola, birleştir… (Ctrl+K)")
+        self.btn_find.clicked.connect(lambda _=False: self.open_palette())
+        fh = QHBoxLayout(self.btn_find)
+        fh.setContentsMargins(0, 0, 14, 0)
+        fh.addStretch(1)
+        key = QLabel("Ctrl K")
+        key.setObjectName("findKey")
+        key.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        fh.addWidget(key)
+        self._find_key = key
+        h.addWidget(self.btn_find, 4)
+        self._find_gap2 = QWidget()
+        h.addWidget(self._find_gap2, 1)
+        self.btn_doclist = self._icon_button("list", "Açık belgeler (Ctrl+Shift+A)", self.open_doc_list)
+        self.btn_doclist.setVisible(False)
+        h.addWidget(self.btn_doclist)
+        self.doc_tabbar.setVisible(False)
         h.addSpacing(8)
-
-        self.btn_undo = self._icon_button("undo", "Geri al (Ctrl+Z)", self.act_undo.trigger)
-        self.btn_undo.setEnabled(False)
-        self.btn_redo = self._icon_button("redo", "Yinele (Ctrl+Y)", self.act_redo.trigger)
-        self.btn_redo.setEnabled(False)
-        self.undo_group.canUndoChanged.connect(self.btn_undo.setEnabled)
-        self.undo_group.canRedoChanged.connect(self.btn_redo.setEnabled)
-        h.addWidget(self.btn_undo)
-        h.addWidget(self.btn_redo)
-        h.addSpacing(6)
 
         self.btn_export = QToolButton()
         self.btn_export.setObjectName("secondaryTb")
+        self.btn_export.setToolTip("Sıkıştırarak, resim olarak ya da filigranlı kaydet")
         self.btn_export.setIcon(icon("download"))
         self.btn_export.setIconSize(QSize(18, 18))
-        self.btn_export.setText("Dışa Aktar")
+        self.btn_export.setText("Dışa aktar")
         self.btn_export.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_export.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_export.setMenu(self.export_menu)
         self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
         h.addWidget(self.btn_export)
-        h.addSpacing(4)
-
-        self.btn_scan = QToolButton()
-        self.btn_scan.setObjectName("secondaryTb")
-        self.btn_scan.setIcon(icon("scan"))
-        self.btn_scan.setIconSize(QSize(18, 18))
-        self.btn_scan.setText("Tara")
-        self.btn_scan.setToolTip("Tara: dosyalar, telefon ya da açık belge")
-        self.btn_scan.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.btn_scan.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_scan.clicked.connect(lambda: self.scan_command())
-        h.addWidget(self.btn_scan)
-        h.addSpacing(4)
-
-        self.btn_share = QToolButton()
-        self.btn_share.setObjectName("secondaryTb")
-        self.btn_share.setIcon(icon("share"))
-        self.btn_share.setIconSize(QSize(18, 18))
-        self.btn_share.setText("Paylaş")
-        self.btn_share.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.btn_share.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.btn_share.setCursor(Qt.CursorShape.PointingHandCursor)
-        share_menu = QMenu(self.btn_share)
-        share_menu.addAction(icon("phone"), "Telefona gönder…", self.open_share_send)
-        a_cloud = share_menu.addAction(icon("cloud"), "Bulut klasörüne kaydet…", self.share_cloud)
-        a_loc = share_menu.addAction(icon("folder_open"), "Dosya konumunu aç", self.share_reveal)
-        self._doc_controls += [a_cloud, a_loc]
-        self.btn_share.setMenu(share_menu)
-        h.addWidget(self.btn_share)
-        h.addSpacing(4)
-
-        self.btn_settings = QToolButton()
-        self.btn_settings.setObjectName("secondaryTb")
-        self.btn_settings.setIcon(icon("settings"))
-        self.btn_settings.setIconSize(QSize(18, 18))
-        self.btn_settings.setText("Ayarlar")
-        self.btn_settings.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.btn_settings.setToolTip("Ayarlar (Ctrl+,)")
-        self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_settings.clicked.connect(lambda: self.open_preferences())
-        h.addWidget(self.btn_settings)
         h.addSpacing(4)
 
         self.btn_drag = DragOutButton(self.export_for_drag)
@@ -483,6 +498,7 @@ class BuildMixin:
         self.btn_drag.setToolTip("Belgeyi tutup sürükleyin: e-posta penceresine (ek), klasöre ya da masaüstüne bırakın. "
                                  "İşaretler dahil bir kopya verilir; özgün dosya değişmez.")
         h.addWidget(self.btn_drag)
+        h.addSpacing(4)
         self.btn_save = QPushButton(icon("save", "on_accent"), "Kaydet")
         self.btn_save.setObjectName("primary")
         self.btn_save.setIconSize(QSize(18, 18))
@@ -491,7 +507,8 @@ class BuildMixin:
         self.btn_save.clicked.connect(self.save_document)
         h.addWidget(self.btn_save)
         self._doc_controls += [self.btn_export, self.btn_save, self.btn_drag]
-        self.apply_view_prefs()
+        self.btn_theme_top = self._icon_button("moon", "Koyu temaya geç", self.toggle_theme)
+        h.addWidget(self.btn_theme_top)
         return bar
 
     # -- sol: ikon şeridi + kayan panel ------------------------------------------
@@ -505,6 +522,7 @@ class BuildMixin:
         self.thumb_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.thumb_list.verticalScrollBar().setSingleStep(24)
         self.thumb_list.setMouseTracking(True)
+        self.thumb_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.thumb_list.currentRowChanged.connect(self._on_thumb_selected)
         self._thumb_gen = 0
         self._thumb_tasks: list = []
@@ -554,7 +572,7 @@ class BuildMixin:
         self._doc_controls += [self.btn_search, self.btn_search_prev, self.btn_search_next,
                                self.search_edit]
 
-        side.add_page("layers", "layers", "Bu sayfadaki işaretler", self._build_layers_tab())
+        side.add_page("layers", "layers", "Bu sayfadaki işaretler", self._build_layers_tab(), "İşaretler")
 
         self.comments = CommentsPanel()
         self.comments.gotoRequested.connect(self._on_comment_goto)
@@ -575,7 +593,7 @@ class BuildMixin:
         self.forms_panel.highlightToggled.connect(lambda _v: self._refresh_form_overlay())
         side.add_page("forms", "form", "Formlar", self.forms_panel)
 
-        self.btn_theme = side.add_bottom_button("sun", "Açık temaya geç", self.toggle_theme)
+        side.set_width("pages", 184)
         side.pageChanged.connect(lambda k: setattr(self, "_last_side_page", k) if k else None)
         side.show_page("pages", animate=False)
         return side
@@ -588,75 +606,29 @@ class BuildMixin:
 
     # -- orta: normal görünüm / karşılaştırma ---------------------------------
     def _build_canvas_stack(self):
-        self.view = PDFView(self.state, self.threadpool)
-        self.view.setViewportMargins(0, CANVAS_TOP_INSET, 0, 0)
-        self.view.setAcceptDrops(False)
-        self.view.viewport().setAcceptDrops(False)
-        self.view.annotationCreated.connect(self.add_annotation)
-        self.view.textRequested.connect(self.on_text_requested)
-        self.view.numberRequested.connect(self.on_number_requested)
-        self.view.stampRequested.connect(self.on_stamp_requested)
-        self.view.signRequested.connect(self.on_sign_requested)
-        self.view.noteRequested.connect(self.on_note_requested)
-        self.view.noteEditRequested.connect(self.edit_note)
-        self.view.editTextRequested.connect(self.on_edit_text_requested)
-        self.view.cropRequested.connect(self.on_crop_requested)
-        self.view.textRectRequested.connect(self.on_text_rect_requested)
-        self.view.imagePlaceRequested.connect(self.on_image_place_requested)
-        self.view.form_hit = self._form_hit
-        self.view.formFieldClicked.connect(self.on_form_field_clicked)
-        self.view.formFieldRequested.connect(self.on_form_field_requested)
-        self.view.formFieldEditRequested.connect(
-            lambda p, pt: self.edit_form_field(forms.field_at(self._form_fields, p, pt.x(), pt.y())))
-        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._finish_form_editor())
-        self.view.zoomChanged.connect(lambda _z: self._finish_form_editor())
-        self.view.itemsMoved.connect(self.sync_moved_items)
-        self.view.resizeRequested.connect(self.on_resize_requested)
-        self.view.contextMenuRequested.connect(self.show_item_context_menu)
-        self.view.currentPageChanged.connect(self._on_view_page_changed)
-        self.view.zoomChanged.connect(self._sync_zoom_slider)
-        self.view.selectionAnnotationChanged.connect(self._on_selection_ann)
-        self.view.hoveredPageChanged.connect(self._on_hover_page)
-        self.view.zoomChanged.connect(lambda _z: self._place_floating())
-        self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._place_floating())
-        self.view.horizontalScrollBar().valueChanged.connect(lambda _v: self._place_floating())
+        self.main_view = self.view = PDFView(self.state, self.threadpool)
+        self.view.setViewportMargins(0, 0, 0, CANVAS_BOTTOM_INSET)
 
-        self.pane_left = ComparePane(lambda: self.sessions, lambda: self.state,
-                                     self.on_number_requested_in_pane,
-                                     night_mode_provider=lambda: self.night_mode)
-        self.pane_right = ComparePane(lambda: self.sessions, lambda: self.state,
-                                      self.on_number_requested_in_pane,
-                                      night_mode_provider=lambda: self.night_mode)
-        self.diff_panel = CompareDiffPanel()
-        self.diff_panel.changeActivated.connect(self._goto_change)
-        self.diff_panel.refreshRequested.connect(self._run_diff)
-        self.diff_panel.filtersChanged.connect(self._apply_diff_marks)
-        self.diff_panel.exitRequested.connect(lambda: self.act_compare.setChecked(False))
-        self._diff: Optional[textdiff.DiffResult] = None
-        self._diff_task: Optional[_OcrTask] = None
-        self._diff_token = 0
-        self._diff_timer = QTimer(self)
-        self._diff_timer.setSingleShot(True)
-        self._diff_timer.setInterval(350)
-        self._diff_timer.timeout.connect(self._run_diff)
-        self.pane_left.sessionChanged.connect(self._schedule_diff)
-        self.pane_right.sessionChanged.connect(self._schedule_diff)
+        self.pane_left = ComparePane(lambda: self.sessions, self.state, self.threadpool)
+        self.pane_right = ComparePane(lambda: self.sessions, self.state, self.threadpool)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.pane_left)
-        splitter.addWidget(self.pane_right)
-        splitter.addWidget(self.diff_panel)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 3)
-        splitter.setStretchFactor(2, 2)
-        splitter.setSizes([420, 420, 300])
+        for pane in self._panes():
+            splitter.addWidget(pane)
+            pane.view.pressed.connect(lambda p=pane: self._activate_pane(p))
+            pane.sessionChosen.connect(self._on_pane_session)
+            pane.pageStep.connect(self._on_pane_step)
+            pane.fitRequested.connect(lambda p: (self._activate_pane(p), self.fit_page()))
+        splitter.setChildrenCollapsible(False)
+        for v in self._views():
+            self._wire_view(v)
         compare_wrap = QWidget()
         compare_wrap.setObjectName("compareWrap")
         cw = QVBoxLayout(compare_wrap)
-        cw.setContentsMargins(10, CANVAS_TOP_INSET, 10, 10)
-        cw.addWidget(self._framed(splitter, "KARŞILAŞTIRMA (salt okunur)"))
+        cw.setContentsMargins(8, 8, 8, CANVAS_BOTTOM_INSET)
+        cw.addWidget(splitter)
 
         self.canvas_stack = QStackedWidget()
-        self.canvas_stack.addWidget(self.view)         # index 0
+        self.canvas_stack.addWidget(self.main_view)    # index 0
         self.canvas_stack.addWidget(compare_wrap)      # index 1
         return self.canvas_stack
 
@@ -664,32 +636,89 @@ class BuildMixin:
     def _build_overlays(self):
         ws = self.workspace
         self.capsule = FloatingBar(ws, "capsule", margins=(6, 6, 6, 6), spacing=2)
-        for entry in TOOLS:
-            if entry is None:
-                self.capsule.add_separator()
-                continue
-            key, label, icon_name, desc = entry
-            if key == "oval":
-                self._tool_buttons.append((key, self.btn_shape))
-                continue
-            if key == "rect":
-                b = self.capsule.add_button("rect", "<b>Şekil</b> &nbsp;R / O<br>Dörtgen ya da oval çiz",
-                                            checkable=True, size=36, icon_size=20,
-                                            object_name="toolbtn")
-                b.clicked.connect(lambda _=False, b=b: self._select_tool(self._last_shape, b))
-                self.btn_shape = b
-            else:
-                b = self.capsule.add_button(icon_name, f"<b>{label}</b> &nbsp;{TOOL_KEYS[key]}<br>{desc}",
-                                            checkable=True,
-                                            size=36, icon_size=20, object_name="toolbtn")
-                b.clicked.connect(lambda _=False, k=key, b=b: self._select_tool(k, b))
-            self._tool_buttons.append((key, b))
-        self.btn_select = dict(self._tool_buttons)["select"]
+        self.group_buttons: Dict[str, QToolButton] = {}
 
-        self.prop_bar = FloatingBar(ws, "propBar", margins=(14, 6, 8, 6))
+        def dock_button(ico, text, tip):
+            b = QToolButton()
+            b.setObjectName("toolbtn")
+            b.setIcon(icon(ico))
+            b.setIconSize(QSize(22, 22))
+            b.setText(text)
+            b.setToolTip(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            return self.capsule.add(b)
+
+        info = {t[0]: t for t in TOOLS}
+        for gkey, label, ico, keys in TOOL_GROUPS:
+            tip = f"<b>{label}</b><br>" + "<br>".join(
+                f"{info[k][1] + ': ' if len(keys) > 1 else ''}{info[k][3]} &nbsp;<b>{TOOL_KEYS[k]}</b>" for k in keys)
+            b = dock_button(ico, label, tip)
+            b.setCheckable(True)
+            if gkey == "add":
+                self.add_menu = QMenu(b)
+                for k in keys:
+                    if k == "crop":
+                        self.add_menu.addSeparator()
+                    self.add_menu.addAction(icon(info[k][2]), f"{info[k][1]}\t{TOOL_KEYS[k]}",
+                                            lambda k=k: self._tool_shortcut(k))
+                self.add_menu.aboutToHide.connect(self._sync_tool_buttons)
+                b.clicked.connect(lambda _=False: self._open_add_menu())
+            else:
+                b.clicked.connect(lambda _=False, g=gkey, ks=keys: self._tool_shortcut(self._last_variant.get(g, ks[0])))
+            self.group_buttons[gkey] = b
+            self._tool_buttons += [(k, b) for k in keys]
+        self.btn_select = self.group_buttons["select"]
+        self.capsule.add_separator()
+        self.btn_undo = dock_button("undo", "Geri al", "Geri al (Ctrl+Z)")
+        self.btn_undo.clicked.connect(lambda _=False: self.act_undo.trigger())
+        self.btn_redo = dock_button("redo", "Yinele", "Yinele (Ctrl+Y)")
+        self.btn_redo.clicked.connect(lambda _=False: self.act_redo.trigger())
+        for b, sig in ((self.btn_undo, self.undo_group.canUndoChanged), (self.btn_redo, self.undo_group.canRedoChanged)):
+            b.setEnabled(False)
+            sig.connect(b.setEnabled)
+
+        self.prop_bar = FloatingBar(ws, "propBar", margins=(10, 6, 10, 6), spacing=12)
+        self.variant_bars: Dict[str, QWidget] = {}      # aracın çeşitleri: Kalem | Çizgi | Dörtgen | Oval gibi
+        self._variant_buttons: Dict[str, QPushButton] = {}
+        for gkey, _label, _ico, keys in TOOL_GROUPS:
+            if len(keys) < 2 or gkey == "add":
+                continue
+            seg = QWidget()
+            sh = QHBoxLayout(seg)
+            sh.setContentsMargins(0, 0, 0, 0)
+            sh.setSpacing(3)
+            for k in keys:
+                b = QPushButton(icon(info[k][2], "toggle"), info[k][1])
+                b.setCheckable(True)
+                b.setObjectName("segBtn")
+                b.setIconSize(QSize(18, 18))
+                b.setToolTip(f"{info[k][3]} ({TOOL_KEYS[k]})")
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.clicked.connect(lambda _=False, k=k: self._tool_shortcut(k))
+                sh.addWidget(b)
+                self._variant_buttons[k] = b
+            self.variant_bars[gkey] = self.prop_bar.add(seg)
         self.prop_bar.add(self._build_properties_stack())
 
+        self._build_view_bar()
+        self.status = StatusPill(ws)
+
         self.sel_bar = FloatingBar(ws, "miniBar", margins=(4, 4, 4, 4))
+        # yalnızca resim / damga / imza seçiliyken görünen düğmeler
+        self._img_bar_widgets = [
+            self.sel_bar.add_button("rotate_ccw", "Resmi tersine döndür (90°)",
+                                    lambda: self._sel_image_op("ccw")),
+            self.sel_bar.add_button("rotate_cw", "Resmi saat yönünde döndür (90°)",
+                                    lambda: self._sel_image_op("cw")),
+            self.sel_bar.add_button("flip_h", "Yatay çevir", lambda: self._sel_image_op("flip_h")),
+            self.sel_bar.add_button("flip_v", "Dikey çevir", lambda: self._sel_image_op("flip_v")),
+            self.sel_bar.add_separator(),
+        ]
+        self._text_bar_widgets = [
+            self.sel_bar.add_button("edit_text", "Yazıyı düzenle (çift tık)",
+                                    lambda: self.edit_text_annotation(self._sel_ann)),
+            self.sel_bar.add_separator(),
+        ]
         self.sel_bar.add_button("bring_front", "En öne getir", lambda: self._sel_zorder(True))
         self.sel_bar.add_button("send_back", "En arkaya gönder", lambda: self._sel_zorder(False))
         self.sel_bar.add_separator()
@@ -715,90 +744,6 @@ class BuildMixin:
         self._page_bar_timer.timeout.connect(self._maybe_hide_page_bar)
 
     # -- alt durum çubuğu -------------------------------------------------------
-    def _build_status_bar(self):
-        bar = QFrame()
-        bar.setObjectName("statusbar")
-        bar.setFixedHeight(36)
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(14, 0, 8, 0)
-        h.setSpacing(2)
-
-        self.status = StatusMessage(self._status_default)
-        self.status.setObjectName("status")
-        # uzun yollar sağdaki kontrolleri itmesin: sığmayan kısım kırpılır
-        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.status.setMinimumWidth(0)
-        h.addWidget(self.status, 1)
-
-        self.btn_prev = self._icon_button(
-            "chevron_left", "Önceki sayfa",
-            lambda: self.goto_page(self.active_session.current_page - 1) if self.active_session else None)
-        self.page_edit = QLineEdit("0")
-        self.page_edit.setObjectName("pageEdit")
-        self.page_edit.setFixedWidth(46)
-        self.page_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.page_edit.setValidator(QIntValidator(1, 99999, self))
-        self.page_edit.setToolTip("Sayfa numarasını yazıp Enter'a basın")
-        self.page_edit.returnPressed.connect(
-            lambda: self.goto_page(int(self.page_edit.text() or 1) - 1) if self.active_session else None)
-        self.lbl_page_total = QLabel("/ 0")
-        self.lbl_page_total.setObjectName("pageTotal")
-        self.btn_next = self._icon_button(
-            "chevron_right", "Sonraki sayfa",
-            lambda: self.goto_page(self.active_session.current_page + 1) if self.active_session else None)
-        for w in (self.btn_prev, self.page_edit, self.lbl_page_total, self.btn_next):
-            h.addWidget(w)
-        h.addWidget(self._vsep())
-
-        self.btn_fit_width = self._icon_button("fit_width", "Genişliğe sığdır (Ctrl+2)", self.fit_width)
-        self.btn_fit_page = self._icon_button("fit_page", "Tam sayfa (Ctrl+0)", self.fit_page)
-        h.addWidget(self.btn_fit_width)
-        h.addWidget(self.btn_fit_page)
-        h.addWidget(self._vsep())
-
-        self.btn_zoom_out = self._icon_button(
-            "zoom_out", "Uzaklaştır (Ctrl -)", lambda: self.view.animate_zoom(self.view.zoom() / 1.25))
-        self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
-        self.zoom_slider.setRange(10, 800)
-        self.zoom_slider.setValue(100)
-        self.zoom_slider.setFixedWidth(120)
-        self.zoom_slider.valueChanged.connect(self._on_zoom_slider_changed)
-        self.btn_zoom_in = self._icon_button(
-            "zoom_in", "Yakınlaştır (Ctrl +)", lambda: self.view.animate_zoom(self.view.zoom() * 1.25))
-        self.lbl_zoom = QToolButton()
-        self.lbl_zoom.setObjectName("zoomBtn")
-        self.lbl_zoom.setText("100%")
-        self.lbl_zoom.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.lbl_zoom.setCursor(Qt.CursorShape.PointingHandCursor)
-        zmenu = QMenu(self.lbl_zoom)
-        for pct in (50, 75, 100, 125, 150, 200, 300, 400):
-            zmenu.addAction(f"%{pct}", lambda p=pct: self.view.animate_zoom(p / 100.0))
-        zmenu.addSeparator()
-        zmenu.addAction(icon("fit_width"), "Genişliğe sığdır", self.fit_width)
-        zmenu.addAction(icon("fit_page"), "Tam sayfa", self.fit_page)
-        self.lbl_zoom.setMenu(zmenu)
-        for w in (self.btn_zoom_out, self.zoom_slider, self.btn_zoom_in, self.lbl_zoom):
-            h.addWidget(w)
-        h.addWidget(self._vsep())
-
-        self.btn_night = QToolButton()
-        self.btn_night.setObjectName("iconbtn")
-        self.btn_night.setDefaultAction(self.act_night)
-        self.btn_night.setIconSize(QSize(18, 18))
-        self.btn_night.setToolTip("Gece modu: PDF renklerini ters çevirir")
-        self.btn_compare = QToolButton()
-        self.btn_compare.setObjectName("iconbtn")
-        self.btn_compare.setDefaultAction(self.act_compare)
-        self.btn_compare.setIconSize(QSize(18, 18))
-        self.btn_compare.setToolTip("İki belgeyi yan yana karşılaştır")
-        h.addWidget(self.btn_night)
-        h.addWidget(self.btn_compare)
-
-        self._doc_controls += [self.btn_prev, self.btn_next, self.page_edit, self.btn_fit_width,
-                               self.btn_fit_page, self.btn_zoom_out, self.zoom_slider,
-                               self.btn_zoom_in, self.lbl_zoom]
-        return bar
-
     def _build_properties_stack(self):
         self.prop_stack = QStackedWidget()
 
@@ -840,7 +785,7 @@ class BuildMixin:
                 info.setFixedSize(30, 30)
                 info.setToolTip("<br><br>".join(t.replace("\n", "<br>") for t in hints))
                 h.addWidget(info)
-            w.title_label = title
+            w.title_label, w.title_sep = title, sep
             return w
 
         idx = 0
@@ -852,13 +797,11 @@ class BuildMixin:
         self._tool_pages["select"] = idx; idx += 1
 
         self.prop_stack.addWidget(page(
-            self._font_row(),
-            self._color_row("Renk", "text_color"),
-            self._slider_row("Punto", 8, 96, int(self.state.font_size),
-                             lambda v: setattr(self.state, "font_size", float(v))),
-            self._hint("Sayfada bir noktaya tıklayın; açılan pencerede yazıyı, "
-                      "yazı tipini, rengi ve puntoyu ayarlayın. Kutunun boyutunu "
-                      "sonradan kulplarla değiştirebilirsiniz."),
+            *self._build_text_page_rows(),
+            self._hint("Sayfada bir noktaya tıklayıp doğrudan yazın; bitirmek için dışarı tıklayın ya da "
+                       "Esc'ye basın. Mevcut bir yazıyı düzenlemek için Yazı aracıyla tıklayın ya da Seç "
+                       "aracıyla çift tıklayın.\nSeçili metnin biçimi bu çubuktan değişir. Kutuyu içinden "
+                       "tutup taşıyın; yan kulplar satır genişliğini, köşeler puntoyu değiştirir."),
         ))
         self._tool_pages["text"] = idx; idx += 1
 
@@ -895,20 +838,7 @@ class BuildMixin:
         ))
         self._tool_pages["line"] = idx; idx += 1
 
-        seg = QWidget()
-        sh = QHBoxLayout(seg)
-        sh.setContentsMargins(0, 0, 0, 0)
-        sh.setSpacing(2)
-        self.btn_shape_rect = QPushButton(icon("rect", "toggle"), "Dörtgen")
-        self.btn_shape_oval = QPushButton(icon("oval", "toggle"), "Oval")
-        for b, k in ((self.btn_shape_rect, "rect"), (self.btn_shape_oval, "oval")):
-            b.setCheckable(True)
-            b.setObjectName("segBtn")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _=False, k=k: self._select_tool(k, self.btn_shape))
-            sh.addWidget(b)
         shape_page = page(
-            seg,
             self._color_row("Dolgu", "fill_color"),
             self._color_row("Kenar", "stroke_color"),
             self._slider_row("Kenar Kal.", 0, 15, int(self.state.pen_width),
@@ -916,7 +846,7 @@ class BuildMixin:
             self._slider_row("Dolgu Opk.", 5, 100, int(self.state.fill_opacity * 100),
                              lambda v: setattr(self.state, "fill_opacity", v / 100.0), "%"),
             self._hint("Sadece görsel bir katmandır; altındaki metin "
-                      "silinmez. Kalıcı gizleme için 'Gizle (Sansür)' aracını kullanın.", warn=True),
+                      "silinmez. Kalıcı gizleme için 'Gizle' aracını kullanın.", warn=True),
         )
         self.prop_stack.addWidget(shape_page)
         self._tool_pages["rect"] = idx
@@ -936,18 +866,21 @@ class BuildMixin:
         ))
         self._tool_pages["highlight"] = idx; idx += 1
 
-        self.redact_opts = RedactOptions(self)
-        self.chk_redact_final = QCheckBox("Nihai görünüm (tam dolgu, kenarsız)")
-        self.chk_redact_final.setToolTip("Yalnız ekrandaki görünümü değiştirir; dışa aktarılan PDF her zaman tam dolgudur.")
+        self.redact_opts = RedactOptions(self, inline=True)
+        self._text_labels += self.redact_opts.captions
+        self.chk_redact_final = QCheckBox("Nihai görünüm")
+        self.chk_redact_final.setToolTip("Tam dolgu, kenarsız. Yalnız ekrandaki görünümü değiştirir; dışa aktarılan PDF her zaman tam dolgudur.")
         self.chk_redact_final.setChecked(RedactionAnnotation.final_view)
         self.chk_redact_final.toggled.connect(self.set_redact_final_view)
+        self._text_labels.append(self.chk_redact_final)        # dar çubukta gizli; Görünüm menüsünde de var
         redact_warn = QLabel("Kaydedince altındaki metin silinir")
         redact_warn.setObjectName("redactWarn")
         self.prop_stack.addWidget(page(
             self.redact_opts,
             self._color_row("Özel renk", "redact_color"),
             self.chk_redact_final,
-            self._checkbox_row("Tüm sayfalarda aynı yere uygula", "repeat_pages",
+            self._batch_button(),
+            self._checkbox_row("Tüm sayfalarda", "repeat_pages",
                                "Aynı şablonlu belgelerde: çizdiğiniz kutu diğer sayfalarda aynı konuma da konur"),
             redact_warn,
             self._hint("Kaydedince altındaki metin ve resim PDF'ten KALICI silinir. Düzenlerken kutu "
@@ -958,14 +891,15 @@ class BuildMixin:
         self.prop_stack.addWidget(page(
             self._combo_row("Biçim", [("Bulanık", "blur"), ("Mozaik", "pixel")],
                             lambda v: setattr(self.state, "blur_mode", v)),
-            self._checkbox_row("Tüm sayfalarda aynı yere uygula", "repeat_pages",
+            self._batch_button(),
+            self._checkbox_row("Tüm sayfalarda", "repeat_pages",
                                "Aynı şablonlu belgelerde: çizdiğiniz alan diğer sayfalarda aynı konuma da konur"),
             self._slider_row("Güç", 2, 40, int(self.state.blur_strength),
                              lambda v: setattr(self.state, "blur_strength", float(v))),
             self._hint("Bir alanı sürükleyip bırakın. Dışa aktarırken alan görüntü olarak "
                       "bulanıklaştırılır ve altındaki metin PDF'ten KALICI silinir; mavi "
                       "taralı kutu yalnızca düzenleme sırasında görünür. Okunmaması şart olan "
-                      "veriler için yine de 'Gizle' aracı daha güvenlidir.", warn=True),
+                      "veriler için yine de 'Karart' aracı daha güvenlidir.", warn=True),
         ))
         self._tool_pages["blur"] = idx; idx += 1
 
@@ -976,19 +910,24 @@ class BuildMixin:
             self._hint("Sayfada bir dikdörtgen çizerek resmin yerleştirileceği "
                       "alanı belirleyin; ardından dosya/pano seçim penceresi açılır.\n\n"
                       "Yeniden boyutlandırırken: varsayılan oran KORUNUR, "
-                      "Shift basılıyken SERBEST olur."),
+                      "Shift basılıyken SERBEST olur.\n\n"
+                      "Yerleştirdikten sonra Seç aracıyla tıklayın: çıkan çubuktan "
+                      "resmi döndürebilir ya da çevirebilirsiniz."),
         ))
         self._tool_pages["image"] = idx; idx += 1
 
         start_spin = QSpinBox()
         start_spin.setRange(1, 9999)
+        start_spin.setToolTip("Numaralandırmanın başlayacağı sayı")
         start_spin.setValue(int(self.state.number_start))
         start_spin.valueChanged.connect(self._on_number_start_changed)
         self.lbl_next_number = QLabel("Sıradaki: 1")
         self.lbl_next_number.setObjectName("nextNumber")
         reset_btn = QPushButton(icon("reset"), "Sayacı Sıfırla")
         reset_btn.setObjectName("secondary")
+        reset_btn.setToolTip("Sayacı sıfırla")
         reset_btn.clicked.connect(self.reset_number_counter)
+        self._long_buttons.append((reset_btn, reset_btn.text()))
 
         self.chk_pair = QCheckBox("Eşleştir modu (karşılaştırmada)")
         self.chk_pair.setToolTip("Açıkken: bir panele koyduğun numarayı diğer "
@@ -997,17 +936,18 @@ class BuildMixin:
         reset_pair_btn = QPushButton(icon("reset"), "Eşleştirme Sayacını Sıfırla")
         reset_pair_btn.setObjectName("secondary")
         reset_pair_btn.clicked.connect(self.reset_pair_counter)
+        self._pair_widgets = (self.chk_pair, reset_pair_btn)     # yalnız yan yana görünümde
 
         self.prop_stack.addWidget(page(
-            self._spin_row("Başlangıç", start_spin),
+            self._spin_row("İlk", start_spin),
             self._slider_row("Punto", 8, 60, int(self.state.number_size),
                              lambda v: setattr(self.state, "number_size", float(v))),
             self._color_row("Renk", "number_color"),
-            self._checkbox_row("Her numarada farklı renk", "number_multicolor"),
+            self._checkbox_row("Farklı renkler", "number_multicolor", "Her numara kendi rengini alır"),
             self.lbl_next_number,
             reset_btn,
             self._hint("Sayfaya tıkladıkça sıradaki numara yerleştirilir ve "
-                      "sayaç otomatik artar. 'Her numarada farklı renk' açıkken "
+                      "sayaç otomatik artar. 'Farklı renkler' açıkken "
                       "her sayı HER ZAMAN aynı rengi alır (altın açı)."),
             self.chk_pair,
             reset_pair_btn,
@@ -1038,7 +978,9 @@ class BuildMixin:
         self.chk_stamp_slant.toggled.connect(lambda v: self.settings.setValue("stampSlant", bool(v)))
         btn_lib = QPushButton(icon("stamp"), "Kütüphane…")
         btn_lib.setObjectName("secondary")
+        btn_lib.setToolTip("Damga kütüphanesi")
         btn_lib.clicked.connect(self.open_stamp_library)
+        self._long_buttons.append((btn_lib, btn_lib.text()))
         self.prop_stack.addWidget(page(
             self.stamp_combo, self.chk_stamp_sub, self.stamp_name, self.chk_stamp_slant, btn_lib,
             self._hint("Sayfada damganın ortalanacağı yere tıklayın. Bastıktan sonra Seç aracıyla "
@@ -1113,10 +1055,10 @@ class BuildMixin:
         for key, idx in self._tool_pages.items():
             pg = self.prop_stack.widget(idx)
             if not pg.title_label.text():
-                pg.title_label.setText("Şekil" if key in ("rect", "oval") else TOOL_NAMES[key])
+                pg.title_label.setText(TOOL_NAMES[key])
             for ib in pg.findChildren(InfoButton):
                 ib.tool = key
-                ib.title = f"{pg.title_label.text()} — nasıl kullanılır?"
+                ib.title = f"{TOOL_NAMES[key]} — nasıl kullanılır?"
         return self.prop_stack
 
     def _build_layers_tab(self):
@@ -1138,9 +1080,10 @@ class BuildMixin:
         esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         esc.activated.connect(self._on_escape)
         act("Right", lambda: self.goto_page(self.active_session.current_page + 1)
-            if self.active_session else None)
+            if self.active_session and not self._desk_on else None)
         act("Left", lambda: self.goto_page(self.active_session.current_page - 1)
-            if self.active_session else None)
+            if self.active_session and not self._desk_on else None)
+        QShortcut(QKeySequence("Ctrl+G"), self.desk, self._desk_group, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     # =====================================================================
     # Tema (renk şeması) + Gece Modu (PDF piksel ters çevirme)
@@ -1148,12 +1091,112 @@ class BuildMixin:
     def _apply_style(self):
         self.setStyleSheet(ui_theme.apply(QApplication.instance(), "dark" if self.dark_mode else "light"))
         t = ui_theme.current()
-        self.view.set_canvas_color(QColor(t["canvas"]))
-        self.btn_theme.setIcon(icon("sun" if self.dark_mode else "moon"))
-        self.btn_theme.setToolTip("Açık temaya geç" if self.dark_mode else "Koyu temaya geç")
-        self._logo.setPixmap(icon_pixmap("app", 22, t["accent"], self.devicePixelRatioF()))
+        for v in self._views():
+            v.set_canvas_color(QColor(t["canvas"]))
+        self._logo.setPixmap(logo_pixmap(28, self.devicePixelRatioF()))
+        self.btn_theme_top.setIcon(icon("sun" if self.dark_mode else "moon"))
+        self.btn_theme_top.setToolTip("Açık temaya geç" if self.dark_mode else "Koyu temaya geç")
         for bar in self.findChildren(FloatingBar):
             bar.refresh_theme()
         self.welcome.refresh_theme()
         for w in self.findChildren(QWidget):
             w.update()
+
+    def _batch_button(self):
+        b = QPushButton(icon("file_copy"), "Diğer PDF'lere…")
+        b.setObjectName("secondary")
+        b.setToolTip("Bu belgedeki sansürü başka PDF'lerde aynı yere uygular (Ctrl+Shift+X)")
+        b.clicked.connect(lambda _=False: self.batch_redact())
+        self._long_buttons.append((b, b.text()))
+        return b
+
+    def _wire_view(self, v):
+        """Görünümün sinyallerini bağlar; yalnızca etkin görünümden gelenler işlenir."""
+        v.setAcceptDrops(False)
+        v.viewport().setAcceptDrops(False)
+
+        def on(signal, slot):
+            signal.connect(lambda *a: slot(*a) if v is self.view else None)
+
+        on(v.annotationCreated, self.add_annotation)
+        on(v.textRequested, self.on_text_requested)
+        on(v.textEditRequested, self.edit_text_annotation)
+        v.textEditFinished.connect(self._on_text_edit_finished)
+        on(v.numberRequested, self.on_number_requested)
+        on(v.stampRequested, self.on_stamp_requested)
+        on(v.signRequested, self.on_sign_requested)
+        on(v.noteRequested, self.on_note_requested)
+        on(v.noteEditRequested, self.edit_note)
+        on(v.editTextRequested, self.on_edit_text_requested)
+        on(v.cropRequested, self.on_crop_requested)
+        on(v.textRectRequested, self.on_text_rect_requested)
+        on(v.imagePlaceRequested, self.on_image_place_requested)
+        v.form_hit = lambda *a: v is self.view and self._form_hit(*a)
+        on(v.formFieldClicked, self.on_form_field_clicked)
+        on(v.formFieldRequested, self.on_form_field_requested)
+        on(v.formFieldEditRequested,
+           lambda p, pt: self.edit_form_field(forms.field_at(self._form_fields, p, pt.x(), pt.y())))
+        on(v.verticalScrollBar().valueChanged, lambda _v: self._finish_form_editor())
+        on(v.zoomChanged, lambda _z: self._finish_form_editor())
+        on(v.itemsMoved, self.sync_moved_items)
+        on(v.resizeRequested, self.on_resize_requested)
+        on(v.contextMenuRequested, self.show_item_context_menu)
+        on(v.currentPageChanged, self._on_view_page_changed)
+        on(v.zoomChanged, self._sync_zoom_slider)
+        on(v.selectionAnnotationChanged, self._on_selection_ann)
+        on(v.hoveredPageChanged, self._on_hover_page)
+        on(v.zoomChanged, lambda _z: self._place_floating())
+        on(v.verticalScrollBar().valueChanged, lambda _v: self._place_floating())
+        on(v.horizontalScrollBar().valueChanged, lambda _v: self._place_floating())
+
+    # -- sağ alt: sayfa ve yakınlaştırma ----------------------------------------
+    def _build_view_bar(self):
+        bar = self.view_bar = FloatingBar(self.workspace, "propBar", margins=(5, 5, 5, 5), spacing=0)
+        self.btn_compare = QPushButton(icon("close"), "Yan yanayı kapat")
+        self.btn_compare.setToolTip("Tek belgeye dön")
+        self.btn_compare.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_compare.clicked.connect(lambda _=False: self.act_compare.setChecked(False))
+        bar.add(self.btn_compare)
+        self.act_compare.toggled.connect(lambda _on: QTimer.singleShot(0, self._layout_overlays))
+
+        def step(d):
+            return lambda _=False: self.goto_page(self.active_session.current_page + d) if self.active_session else None
+        self.btn_prev = bar.add_button("chevron_left", "Önceki sayfa (←)", step(-1))
+        self.page_edit = QLineEdit("0")
+        self.page_edit.setObjectName("pageEdit")
+        self.page_edit.setFixedWidth(40)
+        self.page_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_edit.setValidator(QIntValidator(1, 99999, self))
+        self.page_edit.setToolTip("Sayfa numarasını yazıp Enter'a basın")
+        self.page_edit.returnPressed.connect(
+            lambda: self.goto_page(int(self.page_edit.text() or 1) - 1) if self.active_session else None)
+        bar.add(self.page_edit)
+        self.lbl_page_total = QLabel("/ 0")
+        self.lbl_page_total.setObjectName("pageTotal")
+        bar.add(self.lbl_page_total)
+        self.btn_next = bar.add_button("chevron_right", "Sonraki sayfa (→)", step(1))
+        bar.add_separator()
+        self.btn_zoom_out = bar.add_button("minus", "Uzaklaştır (Ctrl -)",
+                                           lambda _=False: self.view.animate_zoom(self.view.zoom() / 1.25))
+        self.lbl_zoom = QToolButton()
+        self.lbl_zoom.setObjectName("zoomBtn")
+        self.lbl_zoom.setText("%100")
+        self.lbl_zoom.setToolTip("Yakınlaştırma oranı")
+        self.lbl_zoom.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.lbl_zoom.setCursor(Qt.CursorShape.PointingHandCursor)
+        zmenu = QMenu(self.lbl_zoom)
+        zmenu.addAction(icon("fit_width"), "Genişliğe sığdır\tCtrl+2", self.fit_width)
+        zmenu.addAction(icon("fit_page"), "Tam sayfa\tCtrl+0", self.fit_page)
+        zmenu.addSeparator()
+        for pct in (50, 75, 100, 125, 150, 200, 300, 400):
+            zmenu.addAction(f"%{pct}", lambda p=pct: self.view.animate_zoom(p / 100.0))
+        self.lbl_zoom.setMenu(zmenu)
+        bar.add(self.lbl_zoom)
+        self.btn_zoom_in = bar.add_button("plus", "Yakınlaştır (Ctrl +)",
+                                          lambda _=False: self.view.animate_zoom(self.view.zoom() * 1.25))
+        self.btn_fit_page = bar.add_button("fit_page", "Tam sayfa (Ctrl+0)", lambda _=False: self.fit_page())
+
+    def _open_add_menu(self):
+        self._sync_tool_buttons()                       # menüden vazgeçilirse önceki araç işaretli kalsın
+        b = self.group_buttons["add"]
+        self.add_menu.popup(b.mapToGlobal(QPoint(0, -self.add_menu.sizeHint().height() - 8)))

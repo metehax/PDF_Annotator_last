@@ -8,6 +8,7 @@ $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E5C7A41-3B9D-4
 $docs = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "PDF Annotator"
 $hadWs = Test-Path $docs
 $bad = 0
+if (Test-Path $k) { "Bu bilgisayarda kurulu sürüm var; deneme onu kaldırırdı. Kurulu olmayan bir bilgisayarda çalıştırın."; exit 2 }
 function Say($ok, $t) { if (-not $ok) { $script:bad++ }; "{0} {1}" -f ($(if ($ok) { "OK  " } else { "FAIL" }), $t) }
 
 $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT", "/CURRENTUSER", "/NORESTART", "/TASKS=assoc", "/DIR=$d" -Wait -PassThru

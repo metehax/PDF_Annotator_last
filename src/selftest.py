@@ -13,16 +13,21 @@ MODULES = [
     "a11y", "appinfo", "updater", "mw_update", "convert", "crashguard", "digisign", "docsec", "fonts", "forms", "gizmo", "headfoot", "main_window",
     "models", "mw_annot", "mw_build", "mw_common", "mw_compare", "mw_doctools", "mw_export", "mw_forms",
     "mw_nav", "mw_notes", "mw_ocr", "mw_pages", "mw_share", "mw_sign", "mw_workspace", "ocr", "pdf_engine",
-    "pii", "qrshare", "scan", "sharing", "textdiff", "views", "workflow", "workspace",
-    "ui.a11y", "ui.comments", "ui.compare", "ui.convert", "ui.docdialogs", "ui.flatten", "ui.formui",
+    "pii", "qrshare", "scan", "sharing", "verdiff", "deskflow", "batchredact", "views", "workflow", "workspace",
+    "ui.a11y", "ui.comments", "ui.convert", "ui.docdialogs", "ui.flatten", "ui.formui",
     "ui.icons", "ui.imgpdf", "ui.kvkk", "ui.ocrdialog", "ui.overlays", "ui.pagetools", "ui.palette",
     "ui.preferences", "ui.redactopts", "ui.scanner", "ui.share", "ui.sidepanel", "ui.signatures",
     "ui.stamps", "ui.textdialog", "ui.theme", "ui.toast", "ui.watermark", "ui.welcome", "ui.widgets",
-    "ui.workflow",
+    "ui.workflow", "mw_text", "mw_gallery", "mw_desk", "mw_flow", "mw_versions", "mw_tabs",
+    "ui.batchdlg", "ui.desk", "ui.doctabs", "ui.flow", "ui.flowlib", "ui.folder", "ui.gallery", "ui.imgcompare",
+    "ui.pagegrid", "ui.pickgrid", "ui.verdiffui",
     # üçüncü taraf: dinamik içe aktarılanlar PyInstaller'da kolay eksik kalır
     "pymupdf", "pdf2docx", "pyhanko.sign", "pyhanko.pdf_utils.reader", "segno", "openpyxl", "cv2", "numpy", "PIL",
     "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork",
 ]
+KURUMSAL_YOK = ("qrshare", "ui.share", "segno")          # kurumsal pakette BULUNMAMASI gerekenler
+if appinfo.KURUMSAL:
+    MODULES = [m for m in MODULES if m not in KURUMSAL_YOK]
 
 
 def _make_pdf(text="Merhaba dunya. Bu bir deneme belgesidir."):
@@ -58,6 +63,7 @@ def run(argv):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     tmp = tempfile.mkdtemp(prefix="pdfa_selftest_")
     os.environ["PDF_ANNOTATOR_WORKSPACE"] = os.path.join(tmp, "ws")
+    os.environ["PDF_ANNOTATOR_SETTINGS"] = os.path.join(tmp, "ayar.ini")        # kullanıcının ayarlarına dokunma
 
     def imports():
         for m in MODULES:
@@ -140,7 +146,17 @@ def run(argv):
         import qrshare
         if qrshare.qr_png("http://127.0.0.1:1/x/")[:4] != b"\x89PNG":
             raise RuntimeError("QR PNG değil")
-    step("QR (segno)", qr)
+    def no_qr():
+        for m in KURUMSAL_YOK:
+            try:
+                importlib.import_module(m)
+            except ImportError:
+                continue
+            raise RuntimeError(f"kurumsal pakette {m} bulundu")
+        if appinfo.UPDATE_URL:
+            raise RuntimeError("kurumsal pakette güncelleme adresi dolu")
+        return "QR, tünel ve güncelleme yok"
+    step(*(("kurumsal kurallar", no_qr) if appinfo.KURUMSAL else ("QR (segno)", qr)))
 
     def scan():
         import numpy as np

@@ -2,7 +2,7 @@
 views.py
 ========
 Çizim yüzeyleri: ana PDF görünümü (PDFView) ve karşılaştırma modu
-panelleri (ComparePane / ComparePaneView).
+panelleri (ComparePane).
 
 Sorumluluklar:
     * Fare olaylarını aktif araca (ToolState.tool) göre yönetmek: çizim,
@@ -17,8 +17,7 @@ Sorumluluklar:
       görevi (QThreadPool) üzerinden, önbellekte hazır bir pixmap yoksa
       geçici bir yer tutucuyla göstermek — sonuç geldiğinde sinyalle
       ana iş parçacığında güncellemek.
-    * Karşılaştırma modunda iki bağımsız, salt-okunur belge/sayfa paneli
-      ve altın açı numaralandırmayı korumak.
+    * Karşılaştırma modunda her biri tam işlevli bir PDFView olan iki panel.
 """
 
 from __future__ import annotations
@@ -28,24 +27,22 @@ import math
 from typing import Callable, Dict, List, Optional
 
 from PySide6.QtCore import (
-    QAbstractAnimation, QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSizeF,
-    QThreadPool, QTimer, QVariantAnimation, Qt, Signal,
+    QAbstractAnimation, QEasingCurve, QEvent, QPoint, QPointF, QRectF, QSizeF, Qt, QThreadPool, QTimer,
+    QVariantAnimation, Signal,
 )
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem,
-    QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QHBoxLayout,
-    QLabel, QPushButton, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem,
+    QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView, QHBoxLayout, QLabel, QPushButton,
+    QSizePolicy, QStyle, QVBoxLayout,
 )
 
 from gizmo import SelectionGizmo
-from ui import theme as ui_theme
-from ui.icons import icon
 from models import (
-    Annotation, BlurAnnotation, HighlightAnnotation, ImageAnnotation, InkAnnotation,
-    LineAnnotation, NoteAnnotation, RedactionAnnotation, RedactItem, ShapeAnnotation,
-    ToolState, arrow_wing_points, catmull_rom_to_beziers,
+    Annotation, arrow_wing_points, BlurAnnotation, catmull_rom_to_beziers, HighlightAnnotation, ImageAnnotation,
+    InkAnnotation, LineAnnotation, NoteAnnotation, RedactionAnnotation, RedactItem, ShapeAnnotation, TextAnnotation, ToolState,
 )
+from ui.icons import icon
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +50,7 @@ from models import (
 # ---------------------------------------------------------------------------
 PAGE_GAP = 16.0                # sayfalar arası boşluk (pt)
 DOC_MARGIN = 24.0              # belge çevresindeki boşluk (pt)
+DOC_TAIL = 56.0                # son sayfanın altındaki ek pay: özellik çubuğu sayfanın sonunu örtmesin (pt)
 ZOOM_MIN, ZOOM_MAX = 0.1, 8.0
 MAX_RENDER_PIXELS = 40_000_000  # tek sayfa render'ı için piksel üst sınırı
 KEEP_NEIGHBOURS = 2            # görünür alanın dışında render'ı tutulan sayfa
@@ -113,9 +111,56 @@ class PageItem(QGraphicsItem):
         self.pending_key = None
 
 
+class _InlineTextEditor(QGraphicsTextItem):
+    """Sayfa üzerinde doğrudan yazma kutusu. `ann` düzenlenen TASLAKTIR; belgedeki işaret,
+    düzenleme bitince MainWindow tarafından (geri alınabilir komutla) değiştirilir."""
+
+    def __init__(self, ann: TextAnnotation, page: "PageItem"):
+        super().__init__(page)
+        self.ann = ann
+        self.setZValue(950)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        self.setPlainText(ann.text)
+        self.restyle()
+
+    def restyle(self) -> None:
+        a = self.ann
+        k = a.size / a.FONT_PX
+        self.setScale(k)
+        self.setPos(a.rect.topLeft())
+        self.setFont(a.qfont())
+        self.setDefaultTextColor(a.color)
+        doc = self.document()
+        doc.setDocumentMargin(a.pad / k)
+        opt = doc.defaultTextOption()
+        opt.setAlignment({"center": Qt.AlignmentFlag.AlignHCenter,
+                          "right": Qt.AlignmentFlag.AlignRight}.get(a.align, Qt.AlignmentFlag.AlignLeft))
+        doc.setDefaultTextOption(opt)
+        doc.documentLayout().setProperty("cursorWidth", max(1, int(round(1.0 / k))))
+        self.setTextWidth(-1 if a.auto_width else a.rect.width() / k)
+        if a.auto_width and a.align != "left":
+            self.setTextWidth(max(1.0, doc.idealWidth()))     # hizalama için genişlik gerekir
+        self.update()
+
+    def paint(self, painter, option, widget=None):
+        painter.save()
+        k = self.scale() or 1.0
+        r = self.boundingRect()
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.ann.bg is not None:
+            painter.setBrush(self.ann.bg)
+            painter.drawRect(r)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#0e8a7e"), 0.8 / k))
+        painter.drawRect(r)
+        painter.restore()
+        option.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
+        super().paint(painter, option, widget)
+
+
 class PDFView(QGraphicsView):
     annotationCreated = Signal(object)             # Annotation
-    textRequested = Signal(QRectF)                  # metin kutusu istendi
+    textRequested = Signal(QPointF)                 # metin kutusu istendi
     numberRequested = Signal(QPointF)
     editTextRequested = Signal(QPointF)             # 'Metin Düzenle' aracıyla tıklandı
     cropRequested = Signal(QRectF)
@@ -132,6 +177,9 @@ class PDFView(QGraphicsView):
     noteRequested = Signal(QPointF)                  # not aracıyla tıklandı
     noteEditRequested = Signal(object)               # bir nota çift tıklandı (NoteAnnotation)
     zoomChanged = Signal(float)
+    pressed = Signal()                               # fareye basıldı (araç çalışmadan ÖNCE)
+    textEditRequested = Signal(object)               # mevcut metin kutusu düzenlenmek istendi
+    textEditFinished = Signal(object, int, object, object)  # oturum, sayfa, taslak, özgün | None
     formFieldClicked = Signal(int, QPointF)          # Seç aracıyla bir form alanına tıklandı
     formFieldRequested = Signal(int, QRectF)         # Form Alanı aracıyla kutu çizildi
     formFieldEditRequested = Signal(int, QPointF)    # Form Alanı aracıyla mevcut alana tıklandı
@@ -163,6 +211,8 @@ class PDFView(QGraphicsView):
         self.item_ann_map: Dict[QGraphicsItem, Annotation] = {}
         self.ann_item_map: Dict[int, QGraphicsItem] = {}
         self.item_page_map: Dict[QGraphicsItem, int] = {}
+        self._text_edit = None            # (düzenleyici, oturum, sayfa, özgün işaret | None)
+        self._sel_guard = False
 
         self._session = None
         self._invert = False
@@ -252,6 +302,7 @@ class PDFView(QGraphicsView):
         return True
 
     def _rebuild(self, session) -> None:
+        self.finish_text_edit()
         scene = self.scene_obj
         # scene.clear() seçili öğeleri silerken selectionChanged tetikler;
         # henüz değiştirilmemiş (C++ tarafında silinmiş) gizmo'ya erişilmesin.
@@ -291,7 +342,7 @@ class PDFView(QGraphicsView):
             self._pages.append(p)
             self._tops.append(y)
             y += h + PAGE_GAP
-        bottom = y - PAGE_GAP + DOC_MARGIN
+        bottom = y - PAGE_GAP + DOC_MARGIN + DOC_TAIL
         scene.setSceneRect(QRectF(-max_w / 2 - DOC_MARGIN, 0, max_w + 2 * DOC_MARGIN, bottom))
         self._current = max(0, min(self._current, n - 1))
         for i in range(n):
@@ -535,6 +586,21 @@ class PDFView(QGraphicsView):
     # =====================================================================
     def _populate_annotations(self, index: int) -> None:
         p = self._pages[index]
+        # Öğeler yeniden kurulurken seçim korunur (yoksa biçim çubuğu her değişiklikte kapanırdı)
+        selected = {id(self.item_ann_map[g]) for g in p.ann_items
+                    if g in self.item_ann_map and g.isSelected()}
+        self._sel_guard = True
+        try:
+            self._rebuild_ann_items(p)
+            for gitem in p.ann_items:
+                if id(self.item_ann_map[gitem]) in selected:
+                    gitem.setSelected(True)
+        finally:
+            self._sel_guard = False
+        if selected:
+            self._on_selection_changed()
+
+    def _rebuild_ann_items(self, p: PageItem) -> None:
         for gitem in p.ann_items:
             ann = self.item_ann_map.pop(gitem, None)
             if ann is not None and self.ann_item_map.get(id(ann)) is gitem:
@@ -543,7 +609,7 @@ class PDFView(QGraphicsView):
             if gitem.scene() is not None:
                 self.scene_obj.removeItem(gitem)
         p.ann_items = []
-        for ann in self._session.annotations.get(index, []):
+        for ann in self._session.annotations.get(p.index, []):
             self._add_annotation_item(ann, p)
 
     def _add_annotation_item(self, ann: Annotation, page: Optional[PageItem] = None) -> QGraphicsItem:
@@ -552,6 +618,9 @@ class PDFView(QGraphicsView):
         gitem.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable |
                        QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
         gitem.setParentItem(page)
+        gitem.setData(0, gitem.pos())      # taşıma, bu başlangıç konumuna göre ölçülür
+        if self._text_edit is not None and self._text_edit[3] is ann:
+            gitem.hide()                   # şu an yerinde düzenleniyor
         page.ann_items.append(gitem)
         self.item_ann_map[gitem] = ann
         self.ann_item_map[id(ann)] = gitem
@@ -565,7 +634,83 @@ class PDFView(QGraphicsView):
         gitem = self.ann_item_map.get(id(ann))
         return self.item_page_map.get(gitem) if gitem is not None else None
 
+    def ann_at(self, view_pos) -> Optional[Annotation]:
+        return self.item_ann_map.get(self._ann_item_under(view_pos))
+
+    def _ann_item_under(self, view_pos) -> Optional[QGraphicsItem]:
+        """Noktadaki en üstteki işaretin öğesi (seçim çerçevesi üstte olsa bile altındakini bulur)."""
+        for gi in self.items(view_pos):
+            while gi is not None and gi not in self.item_ann_map:
+                gi = gi.parentItem()
+            if gi is not None:
+                return gi
+        return None
+
+    # =====================================================================
+    # Sayfa üzerinde metin düzenleme
+    # =====================================================================
+    def text_draft(self) -> Optional[TextAnnotation]:
+        return self._text_edit[0].ann if self._text_edit is not None else None
+
+    def begin_text_edit(self, page_index: int, draft: TextAnnotation, original=None) -> None:
+        self.finish_text_edit()
+        self.scene_obj.clearSelection()
+        ed = _InlineTextEditor(draft, self._pages[page_index])
+        self._text_edit = (ed, self._session, page_index, original)
+        gitem = self.ann_item_map.get(id(original)) if original is not None else None
+        if gitem is not None:
+            gitem.hide()
+        self.setFocus()
+        ed.setFocus()
+        cur = ed.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        ed.setTextCursor(cur)
+
+    def restyle_text_edit(self) -> None:
+        if self._text_edit is not None:
+            self._text_edit[0].restyle()
+
+    def finish_text_edit(self) -> None:
+        """Düzenlemeyi bitirir; yazılan metin korunur."""
+        if self._text_edit is None:
+            return
+        ed, session, page, original = self._text_edit
+        self._text_edit = None
+        ed.ann.text = ed.toPlainText()
+        gitem = self.ann_item_map.get(id(original)) if original is not None else None
+        if gitem is not None:
+            gitem.show()
+        if ed.scene() is not None:
+            self.scene_obj.removeItem(ed)
+        self.textEditFinished.emit(session, page, ed.ann, original)
+
+    def _on_editor(self, view_pos) -> bool:
+        return self._text_edit is not None and self.itemAt(view_pos) is self._text_edit[0]
+
+    def event(self, e):
+        # Yazarken tek harfli araç kısayolları, Del, oklar vb. metne gitsin. Diğer Ctrl
+        # kısayolları (Kaydet, Yazdır, sekme değiştir…) önce metni belgeye işler.
+        if e.type() == QEvent.Type.ShortcutOverride and self._text_edit is not None:
+            mods = e.modifiers()
+            has_ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+            has_alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+            ctrl = has_ctrl or has_alt
+            altgr = has_ctrl and has_alt and bool(e.text()) and e.text().isprintable()   # @ € # …
+            text_keys = (Qt.Key.Key_A, Qt.Key.Key_C, Qt.Key.Key_V, Qt.Key.Key_X, Qt.Key.Key_Z, Qt.Key.Key_Y,
+                         Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+                         Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_Backspace, Qt.Key.Key_Delete)
+            if e.key() in (Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Shift, Qt.Key.Key_AltGr):
+                return super().event(e)
+            if e.key() != Qt.Key.Key_Escape and (not ctrl or altgr or e.key() in text_keys):
+                e.accept()
+                return True
+            if ctrl:
+                self.finish_text_edit()
+        return super().event(e)
+
     def _on_selection_changed(self) -> None:
+        if self._sel_guard:
+            return
         items = [it for it in self.scene_obj.selectedItems() if it is not self.gizmo]
         sel_ann = self.item_ann_map.get(items[0]) if len(items) == 1 else None
         if sel_ann is not None and sel_ann.is_resizable():
@@ -601,7 +746,7 @@ class PDFView(QGraphicsView):
         if not entry:
             return
         key = "blocks" if self.state.edit_mode == "block" else "lines"
-        pen = QPen(QColor("#3aa0ff"), 0.8, Qt.PenStyle.DashLine)
+        pen = QPen(QColor("#0e8a7e"), 0.8, Qt.PenStyle.DashLine)
         for it in entry[key]:
             x0, y0, x1, y1 = it.rect
             box = QGraphicsRectItem(QRectF(x0, y0, x1 - x0, y1 - y0), p)
@@ -633,10 +778,7 @@ class PDFView(QGraphicsView):
                 p.form_items.append(box)
 
     def _ann_item_at(self, view_pos) -> bool:
-        gi = self.itemAt(view_pos)
-        while gi is not None and gi not in self.item_ann_map:
-            gi = gi.parentItem()
-        return gi is not None
+        return self._ann_item_under(view_pos) is not None
 
     def _form_at(self, page, pt) -> bool:
         return bool(self.form_hit and page is not None and self.form_hit(page.index, pt.x(), pt.y()))
@@ -711,7 +853,7 @@ class PDFView(QGraphicsView):
         page = self._page_at(pt)
         if page is not None:
             self._set_current(page.index)
-        item = self.itemAt(pos)
+        item = self._ann_item_under(pos)
         self.contextMenuRequested.emit(item, self.mapToGlobal(pos))
 
     def _local(self, page: PageItem, scene_pt: QPointF) -> QPointF:
@@ -734,6 +876,14 @@ class PDFView(QGraphicsView):
                 (e.button() == Qt.MouseButton.LeftButton and self._space_down):
             self._start_pan(e)
             return
+        self.pressed.emit()
+        if self._text_edit is not None:
+            if self._on_editor(e.position().toPoint()):
+                super().mousePressEvent(e)
+                return
+            self.finish_text_edit()              # kutunun dışına tıklandı: yazılanı işle
+            if self.state.tool != "select":
+                return
 
         scene_pt = self.mapToScene(e.position().toPoint())
         page = self._page_at(scene_pt)
@@ -760,9 +910,11 @@ class PDFView(QGraphicsView):
 
         if tool == "text":
             if e.button() == Qt.MouseButton.LeftButton:
-                w = 220.0
-                h = max(40.0, self.state.font_size * 1.6)
-                self.textRequested.emit(QRectF(pt.x(), pt.y(), w, h))
+                ann = self.ann_at(e.position().toPoint())
+                if isinstance(ann, TextAnnotation):
+                    self.textEditRequested.emit(ann)
+                else:
+                    self.textRequested.emit(pt)
             return
 
         if tool == "number":
@@ -826,23 +978,23 @@ class PDFView(QGraphicsView):
 
         elif tool == "blur":
             item = QGraphicsRectItem()
-            fc = QColor("#3a86ff"); fc.setAlphaF(0.22)
+            fc = QColor("#0e8a7e"); fc.setAlphaF(0.22)
             item.setBrush(QBrush(fc, Qt.BrushStyle.BDiagPattern))
-            item.setPen(QPen(QColor("#3a86ff"), 1.5, Qt.PenStyle.DashLine))
+            item.setPen(QPen(QColor("#0e8a7e"), 1.5, Qt.PenStyle.DashLine))
             self._add_temp(item)
 
         elif tool in ("crop", "copytext"):
             item = QGraphicsRectItem()
-            fc = QColor("#3a86ff"); fc.setAlphaF(0.12)
+            fc = QColor("#0e8a7e"); fc.setAlphaF(0.12)
             item.setBrush(QBrush(fc))
-            item.setPen(QPen(QColor("#3a86ff"), 1.5, Qt.PenStyle.DashLine))
+            item.setPen(QPen(QColor("#0e8a7e"), 1.5, Qt.PenStyle.DashLine))
             self._add_temp(item)
 
         elif tool == "form":
             item = QGraphicsRectItem()
-            fc = QColor("#3a86ff"); fc.setAlphaF(0.15)
+            fc = QColor("#0e8a7e"); fc.setAlphaF(0.15)
             item.setBrush(QBrush(fc))
-            item.setPen(QPen(QColor("#3a86ff"), 1.2))
+            item.setPen(QPen(QColor("#0e8a7e"), 1.2))
             self._add_temp(item)
 
         elif tool == "image":
@@ -1044,11 +1196,14 @@ class PDFView(QGraphicsView):
             self.annotationCreated.emit(ann)
 
     def mouseDoubleClickEvent(self, e):
+        if self._on_editor(e.position().toPoint()):
+            super().mouseDoubleClickEvent(e)
+            return
         if self.state.tool == "select" and e.button() == Qt.MouseButton.LeftButton:
-            gi = self.itemAt(e.position().toPoint())
-            while gi is not None and gi not in self.item_ann_map:
-                gi = gi.parentItem()
-            ann = self.item_ann_map.get(gi) if gi is not None else None
+            ann = self.ann_at(e.position().toPoint())
+            if isinstance(ann, TextAnnotation):
+                self.textEditRequested.emit(ann)
+                return
             if isinstance(ann, NoteAnnotation):
                 self.noteEditRequested.emit(ann)
                 return
@@ -1155,206 +1310,82 @@ class PDFView(QGraphicsView):
 
 
 # ---------------------------------------------------------------------------
-# Karşılaştırma modu — bağımsız belge/sayfa seçimli, salt-okunur panel.
-# Çizim araçlarına kapalıdır (iki farklı belge/sayfa aynı anda gösterildiği
-# için genel çizim anlamsızlaşır) ama NUMARALANDIRMA özel olarak
-# desteklenir: kullanıcı iki belge arasında karşılık gelen noktaları
-# işaretleyebilsin diye.
+# Karşılaştırma modu — yan yana iki tam işlevli görünüm. Tıklanan panel
+# "etkin" olur; MainWindow.view o panelin görünümünü gösterir, böylece bütün
+# araçlar, kısayollar ve yakınlaştırma etkin panelde çalışır.
 # ---------------------------------------------------------------------------
-class ComparePaneView(QGraphicsView):
-    numberClicked = Signal(QPointF)
+class ComparePane(QFrame):
+    sessionChosen = Signal(object, object)      # panel, DocumentSession
+    pageStep = Signal(object, int)              # panel, -1 | +1
+    fitRequested = Signal(object)               # panel
 
-    def __init__(self, scene, state_provider: Callable[[], ToolState]):
-        super().__init__(scene)
-        self.state_provider = state_provider
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self._panning = False
-        self._pan_last = QPointF()
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.MiddleButton:
-            self._panning = True
-            self._pan_last = e.position()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            return
-        state = self.state_provider()
-        if state is not None and state.tool == "number" and e.button() == Qt.MouseButton.LeftButton:
-            pt = self.mapToScene(e.position().toPoint())
-            self.numberClicked.emit(pt)
-            return
-        super().mousePressEvent(e)
-
-    def mouseMoveEvent(self, e):
-        if self._panning:
-            delta = e.position() - self._pan_last
-            self._pan_last = e.position()
-            self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - delta.x()))
-            self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - delta.y()))
-            return
-        super().mouseMoveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.MouseButton.MiddleButton and self._panning:
-            self._panning = False
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-            return
-        super().mouseReleaseEvent(e)
-
-    def wheelEvent(self, e):
-        # Ana görünümden farklı olarak Ctrl GEREKMEZ: karşılaştırmada asıl
-        # istenen davranış imlecin üstünde olduğu paneli tek başına
-        # yakınlaştırmaktır.
-        factor = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
-        self.scale(factor, factor)
-
-
-class ComparePane(QWidget):
-    sessionChanged = Signal()
-
-    def __init__(self, sessions_provider: Callable[[], list], state_provider: Callable[[], ToolState],
-                 number_callback: Callable[["ComparePane", QPointF], None],
-                 night_mode_provider: Optional[Callable[[], bool]] = None):
+    def __init__(self, sessions_provider: Callable[[], list], state: ToolState,
+                 threadpool: Optional[QThreadPool] = None):
         super().__init__()
+        self.setObjectName("comparePane")
         self.sessions_provider = sessions_provider
-        self.night_mode_provider = night_mode_provider or (lambda: False)
-        self.session = None
-        self.page = 0
-        # Metin farkı vurguları: sayfa -> [(x0, y0, x1, y1, "add"|"del")]
-        self._marks: Dict[int, list] = {}
-        self._focus = None                   # (sayfa, (x0, y0, x1, y1)) — vurgulu değişiklik
+        self._listed: list = []
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(4, 4, 4, 4)
-        v.setSpacing(6)
+        v.setContentsMargins(3, 3, 3, 3)
+        v.setSpacing(4)
+        self.view = PDFView(state, threadpool)
+        v.addWidget(self.view, 1)
 
+        h = QHBoxLayout()
+        h.setContentsMargins(4, 0, 4, 2)
         self.combo = QComboBox()
-        self.combo.currentIndexChanged.connect(self._on_combo_change)
-        v.addWidget(self.combo)
+        self.combo.setToolTip("Bu panelde gösterilecek belge")
+        self.combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.combo.activated.connect(self._on_combo)
+        h.addWidget(self.combo, 1)
 
-        self.scene = QGraphicsScene()
-        self.gview = ComparePaneView(self.scene, state_provider)
-        self.gview.setRenderHints(QPainter.RenderHint.Antialiasing |
-                                  QPainter.RenderHint.SmoothPixmapTransform)
-        self.gview.numberClicked.connect(lambda pt: number_callback(self, pt))
-        v.addWidget(self.gview, 1)
+        def button(icon_name, tip, slot):
+            b = QPushButton(icon(icon_name), "")
+            b.setObjectName("iconbtn")
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            return b
 
-        nav = QWidget()
-        h = QHBoxLayout(nav)
-        h.setContentsMargins(0, 0, 0, 0)
-        self.btn_prev = QPushButton(icon("chevron_left"), "")
-        self.btn_prev.setObjectName("iconbtn")
-        self.btn_prev.setToolTip("Önceki sayfa")
-        self.btn_prev.clicked.connect(lambda: self._change_page(-1))
+        self.btn_prev = button("chevron_left", "Önceki sayfa", lambda: self.pageStep.emit(self, -1))
         self.lbl = QLabel("0 / 0")
         self.lbl.setObjectName("pagelbl")
         self.lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.btn_next = QPushButton(icon("chevron_right"), "")
-        self.btn_next.setObjectName("iconbtn")
-        self.btn_next.setToolTip("Sonraki sayfa")
-        self.btn_next.clicked.connect(lambda: self._change_page(1))
-        self.btn_fit = QPushButton(icon("fit_page"), "")
-        self.btn_fit.setObjectName("iconbtn")
-        self.btn_fit.setToolTip("Sayfaya sığdır (yakınlaştırmayı sıfırla)")
-        self.btn_fit.clicked.connect(lambda: self._render(fit=True))
-        h.addWidget(self.btn_prev)
-        h.addWidget(self.lbl, 1)
-        h.addWidget(self.btn_next)
-        h.addWidget(self.btn_fit)
-        v.addWidget(nav)
+        self.btn_next = button("chevron_right", "Sonraki sayfa", lambda: self.pageStep.emit(self, 1))
+        self.btn_fit = button("fit_page", "Sayfaya sığdır", lambda: self.fitRequested.emit(self))
+        for w in (self.btn_prev, self.lbl, self.btn_next, self.btn_fit):
+            h.addWidget(w)
+        v.addLayout(h)
+        self.view.currentPageChanged.connect(lambda _i: self.refresh_label())
 
-    def refresh_sessions(self):
-        prev_title = self.combo.currentText()
-        sessions = self.sessions_provider()
+    @property
+    def session(self):
+        return self.view._session
+
+    @property
+    def page(self) -> int:
+        return self.view.current_page
+
+    def set_active(self, on: bool) -> None:
+        self.setProperty("active", bool(on))
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def refresh_label(self) -> None:
+        s = self.session
+        self.lbl.setText(f"{self.page + 1} / {s.pdf.page_count}" if s is not None else "0 / 0")
+
+    def refresh_sessions(self) -> None:
+        """Belge listesini tazeler (aynı adlı belgeler karışmasın diye nesneyle eşlenir)."""
+        self._listed = list(self.sessions_provider())
         self.combo.blockSignals(True)
         self.combo.clear()
-        for s in sessions:
+        for s in self._listed:
             self.combo.addItem(s.title)
-        idx = self.combo.findText(prev_title)
-        if idx >= 0:
-            self.combo.setCurrentIndex(idx)
-        elif sessions:
-            self.combo.setCurrentIndex(0)
+        self.combo.setCurrentIndex(self._listed.index(self.session) if self.session in self._listed else -1)
         self.combo.blockSignals(False)
-        self._on_combo_change(self.combo.currentIndex())
+        self.refresh_label()
 
-    def _on_combo_change(self, idx):
-        sessions = self.sessions_provider()
-        if 0 <= idx < len(sessions):
-            self.session = sessions[idx]
-            self.page = min(self.page, max(0, self.session.pdf.page_count - 1))
-        else:
-            self.session = None
-        self._render(fit=True)
-        self.sessionChanged.emit()
-
-    # -- metin farkı vurguları -------------------------------------------------
-    def set_marks(self, marks: Dict[int, list]):
-        self._marks = marks
-        self._focus = None
-        self._render()
-
-    def goto(self, page: int, rect):
-        """Sayfaya geçer, `rect` (sayfa pt) bölgesini vurgulayıp görünür kılar."""
-        if not self.session or not 0 <= page < self.session.pdf.page_count:
-            return
-        changed = page != self.page
-        self.page = page
-        self._focus = (page, tuple(rect))
-        self._render(fit=changed)
-        self.gview.ensureVisible(QRectF(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]),
-                                 80, 80)
-
-    def _draw_marks(self):
-        pad = 1.0
-        for x0, y0, x1, y1, kind in self._marks.get(self.page, []):
-            color = ui_theme.qcolor("good" if kind == "add" else "danger")
-            fill = QColor(color)
-            fill.setAlpha(70)
-            it = QGraphicsRectItem(QRectF(x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad))
-            it.setBrush(QBrush(fill))
-            it.setPen(QPen(Qt.PenStyle.NoPen))
-            it.setZValue(5)
-            self.scene.addItem(it)
-        if self._focus and self._focus[0] == self.page:
-            x0, y0, x1, y1 = self._focus[1]
-            ring = QGraphicsRectItem(QRectF(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6))
-            pen = QPen(ui_theme.qcolor("accent"), 2)
-            pen.setCosmetic(True)
-            ring.setPen(pen)
-            ring.setZValue(6)
-            self.scene.addItem(ring)
-
-    def _change_page(self, delta):
-        if not self.session:
-            return
-        self.page = max(0, min(self.page + delta, self.session.pdf.page_count - 1))
-        self._render(fit=True)
-
-    def _render(self, fit=False):
-        self.gview.setFrameShape(QFrame.Shape.NoFrame)
-        self.gview.setBackgroundBrush(QColor(ui_theme.current()["canvas"]))
-        current_transform = self.gview.transform()
-        self.scene.clear()
-        if self.session is not None and getattr(self.session.pdf, "_closed", False):
-            self.session = None                  # sekme kapandı: kapanmış belgeye erişme
-        if not self.session:
-            self.lbl.setText("0 / 0")
-            return
-        self.page = min(self.page, max(0, self.session.pdf.page_count - 1))
-        invert = self.night_mode_provider()
-        pix = self.session.pdf.render_pixmap(self.page, invert=invert)
-        item = self.scene.addPixmap(pix)
-        w, h = self.session.pdf.page_size(self.page)
-        if pix.width():
-            item.setScale(w / pix.width())
-        self.scene.setSceneRect(0, 0, w, h)
-        for ann in self.session.annotations.get(self.page, []):
-            gi = ann.create_item()
-            gi.setFlags(QGraphicsItem.GraphicsItemFlag(0))   # salt okunur önizleme
-            self.scene.addItem(gi)
-        self._draw_marks()
-        self.lbl.setText(f"{self.page + 1} / {self.session.pdf.page_count}")
-        if fit:
-            self.gview.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-        else:
-            self.gview.setTransform(current_transform)
+    def _on_combo(self, idx: int) -> None:
+        if 0 <= idx < len(self._listed):
+            self.sessionChosen.emit(self, self._listed[idx])

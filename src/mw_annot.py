@@ -8,27 +8,24 @@ MainWindow bu mixin'i miras alır; yöntemler `self` üzerinden ana pencerenin d
 
 from __future__ import annotations
 
-
 import uuid
 
 import pymupdf as fitz
-
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidgetItem, QMenu, QMessageBox,
-    QPushButton, QVBoxLayout, QWidget,
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+    QVBoxLayout, QWidget,
 )
 
+import batchredact
 from models import (
-    Annotation, AddAnnotationCommand, BlurAnnotation, HighlightAnnotation, ImageAnnotation, InkAnnotation,
-    LineAnnotation, MoveAnnotationCommand, NoteAnnotation, NumberAnnotation, RedactionAnnotation,
-    RemoveAnnotationCommand, ResizeAnnotationCommand, ShapeAnnotation, TextAnnotation,
-    ZOrderCommand, number_to_color,
+    AddAnnotationCommand, Annotation, BlurAnnotation, HighlightAnnotation, ImageAnnotation, InkAnnotation,
+    LineAnnotation, MoveAnnotationCommand, NoteAnnotation, number_to_color, NumberAnnotation, RedactionAnnotation,
+    RemoveAnnotationCommand, ResizeAnnotationCommand, ShapeAnnotation, TextAnnotation, ZOrderCommand,
 )
 from pdf_engine import load_image_bytes_from_path, qimage_to_png_bytes
 from ui.icons import icon, pixmap as icon_pixmap
-from ui.textdialog import TextDialog
 
 
 class AnnotMixin:
@@ -48,22 +45,16 @@ class AnnotMixin:
             self.status.setText(f"İşaret {n + 1} sayfaya eklendi.")
             return
         s.undo_stack.push(cmd)
-        self.status.setText("İşaret eklendi.")
 
     def _replicate_annotation(self, s, page, ann, targets) -> int:
         """ann'ın kopyasını hedef sayfalarda aynı (sayfa boyutuna oranlı) konuma ekler.
         Çağıran makro açmalıdır. Eklenen kopya sayısını döndürür."""
-        pw, ph = s.pdf.page_size(page)
+        src = s.pdf.page_size(page)
         n = 0
         for p in targets:
             if p == page or not (0 <= p < s.pdf.page_count):
                 continue
-            c = Annotation.from_dict(ann.to_dict())
-            w2, h2 = s.pdf.page_size(p)
-            r = c.get_rect()
-            if r is not None and (abs(w2 - pw) > 1 or abs(h2 - ph) > 1):
-                kx, ky = w2 / pw, h2 / ph
-                c.set_rect(QRectF(r.x() * kx, r.y() * ky, r.width() * kx, r.height() * ky))
+            c = batchredact.placed_copy(ann, src, s.pdf.page_size(p))
             s.undo_stack.push(AddAnnotationCommand(s, p, c, on_change=self._on_session_change,
                                                    label="İşaret Ekle"))
             n += 1
@@ -99,28 +90,22 @@ class AnnotMixin:
         s.undo_stack.endMacro()
         self.toasts.show(f"{total} işaret eklendi ({len(targets)} sayfa). Ctrl+Z hepsini geri alır.", "success")
 
-    def on_text_requested(self, rect: QRectF):
-        dlg = TextDialog(self.state.font_family, self.state.font_size,
-                         self.state.text_color, self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+    def on_text_requested(self, pt: QPointF):
+        """Metin aracıyla boş yere tıklandı: sayfada yazmaya başla."""
+        s = self.active_session
+        if not s:
             return
-        text, family, size, color = dlg.result_values()
-        if not text.strip():
-            return
-        # Son seçimler bir sonraki metin için hatırlanır.
-        self.state.font_family = family
-        self.state.font_size = size
-        self.state.text_color = color
-        if hasattr(self, "font_combo_panel"):
-            self.font_combo_panel.setCurrentText(family)
-        for btn in self._color_buttons_by_attr.get("text_color", []):
-            btn.setStyleSheet(f"background:{color.name()};")
-        # Kutu yüksekliği seçilen puntoya göre ayarlanır (satır sayısı kadar).
-        lines = max(1, text.count("\n") + 1)
-        rect = QRectF(rect.x(), rect.y(), rect.width(), max(rect.height(), size * 1.4 * lines))
-        self.add_annotation(TextAnnotation(rect, text, color, size, family))
+        st, pad = self.state, 3.0
+        # tıklanan nokta ilk satırın dikey ortasına gelsin
+        rect = QRectF(pt.x(), max(0.0, pt.y() - st.font_size * 0.6 - pad), 40, st.font_size * 1.5)
+        draft = TextAnnotation(rect, "", st.text_color, st.font_size, st.font_family, st.text_bg,
+                               st.text_border, st.text_bold, st.text_italic, st.text_align, pad, True)
+        self._begin_text_edit(s.current_page, draft)
 
     def on_number_requested(self, scene_pt: QPointF):
+        if self._comparing():                    # eşleştirme modu iki paneli birlikte sayar
+            self.on_number_requested_in_pane(next(p for p in self._panes() if p.view is self.view), scene_pt)
+            return
         s = self.active_session
         if not s:
             return
@@ -138,7 +123,6 @@ class AnnotMixin:
                                     counter_before=n, counter_after=n + 1, counter_setter=setter,
                                     label=f"Numara {n}")
         s.undo_stack.push(cmd)
-        self.status.setText(f"Numara {n} yerleştirildi.")
 
     def on_number_requested_in_pane(self, pane, scene_pt: QPointF):
         session = pane.session
@@ -162,7 +146,6 @@ class AnnotMixin:
                                         counter_before=n, counter_after=n + 1, counter_setter=setter,
                                         label=f"Numara {n}")
             session.undo_stack.push(cmd)
-            self.status.setText(f"Numara {n} yerleştirildi.")
             return
 
         # --- Eşleştir modu ---
@@ -351,6 +334,10 @@ class AnnotMixin:
         if not s:
             return
         page = self.view.page_of_annotation(ann)
+        if isinstance(ann, TextAnnotation):
+            self._change_text(ann, lambda c: c.resize_to(new_rect), "Yeniden Boyutlandır")
+            self.view.refresh_page(s.current_page if page is None else page)   # kulplar içeriğe otursun
+            return
         cmd = ResizeAnnotationCommand(s, s.current_page if page is None else page, ann, old_rect, new_rect,
                                       on_change=self._on_session_change)
         s.undo_stack.push(cmd)
@@ -362,7 +349,8 @@ class AnnotMixin:
             return
         moved_any = False
         for gitem, ann in list(self.view.item_ann_map.items()):
-            pos = gitem.pos()
+            # bazı öğeler (resim, numara) sıfırdan farklı bir konumla kurulur: fark başlangıca göre
+            pos = gitem.pos() - gitem.data(0)
             if pos.x() != 0 or pos.y() != 0:
                 dx, dy = pos.x(), pos.y()
                 page = self.view.page_of_item(gitem)
@@ -371,7 +359,7 @@ class AnnotMixin:
                 s.undo_stack.push(cmd)
                 moved_any = True
         if moved_any:
-            self.status.setText("Öge taşındı.")
+            pass
 
     # -- silme / katman sırası ------------------------------------------------
     def _delete_item(self, gitem):
@@ -383,7 +371,6 @@ class AnnotMixin:
         cmd = RemoveAnnotationCommand(s, s.current_page if page is None else page, ann,
                                       on_change=self._on_session_change)
         s.undo_stack.push(cmd)
-        self.status.setText("Öge silindi.")
 
     # -- kopyala / kes / yapıştır / tümünü seç ----------------------------------------
     def _selected_pairs(self):
@@ -435,7 +422,11 @@ class AnnotMixin:
         return len(clip)
 
     def select_all_annotations(self) -> int:
-        """Geçerli sayfadaki tüm işaretleri seçer (Ctrl+A)."""
+        """Ctrl+A: geçerli sayfadaki tüm işaretleri; tuval ve masalarda oradaki tüm kartları / resimleri seçer."""
+        for on, panel in ((self._desk_on, self.desk), (self._gallery_on, self.gallery), (self._pagegrid_on, self.pagegrid)):
+            if on:
+                panel.select_all()
+                return 0
         s = self.active_session
         if not s:
             return 0
@@ -447,8 +438,12 @@ class AnnotMixin:
         return n
 
     def delete_selected(self):
-        """Seçili işaretleri siler. Önce işaretler toplanır: ilk silme sayfayı yeniden çizip sahne öğelerini yenilediği için
+        """Seçili işaretleri (tuvalde: seçili adımı, kabloyu ya da kartları) siler. Önce işaretler toplanır: ilk silme sayfayı yeniden çizip sahne öğelerini yenilediği için
         öğe öğe silmek yalnız ilkini silerdi. Tek geri alma adımıdır."""
+        if self._desk_on:
+            if not self.desk.delete_flow_selection():
+                self._close_sessions(self.desk.selected())
+            return
         s = self.active_session
         pairs = self._selected_pairs() if s else []
         if not pairs:
@@ -466,13 +461,40 @@ class AnnotMixin:
                 self._page_menu(self.active_session.current_page, global_pos)
             return
         menu = QMenu(self)
+        ann = self.view.item_ann_map.get(gitem)
+        act_text = None
+        if isinstance(ann, TextAnnotation):
+            act_text = menu.addAction(icon("edit_text"), "Yazıyı Düzenle")
+            menu.addSeparator()
+        img_acts = {}
+        if isinstance(ann, ImageAnnotation):
+            for op, ico, text in (("cw", "rotate_cw", "Saat Yönünde Döndür"),
+                                  ("ccw", "rotate_ccw", "Tersine Döndür"),
+                                  ("flip_h", "flip_h", "Yatay Çevir"),
+                                  ("flip_v", "flip_v", "Dikey Çevir")):
+                img_acts[menu.addAction(icon(ico), text)] = op
+            menu.addSeparator()
+        act_batch = None
+        if batchredact.is_redaction(ann):
+            act_batch = menu.addAction(icon("redact"), "Diğer PDF'lere Uygula…")
+            menu.addSeparator()
         act_front = menu.addAction(icon("bring_front"), "En Öne Getir")
         act_back = menu.addAction(icon("send_back"), "En Arkaya Gönder")
         menu.addSeparator()
         act_del = menu.addAction(icon("trash", "danger"), "Sil")
         chosen = menu.exec(global_pos)
         s = self.active_session
-        ann = self.view.item_ann_map.get(gitem)
+        if chosen is None:
+            return
+        if act_batch is not None and chosen == act_batch:
+            self.batch_redact()
+            return
+        if chosen == act_text:
+            self.edit_text_annotation(ann)
+            return
+        if chosen in img_acts:
+            self._sel_image_op(img_acts[chosen], ann)
+            return
         if chosen == act_del:
             self._delete_item(gitem)
         page = self.view.page_of_item(gitem)
@@ -497,7 +519,7 @@ class AnnotMixin:
         if isinstance(ann, ShapeAnnotation):
             return ("rect", "Dörtgen") if ann.kind == "rect" else ("oval", "Oval")
         if isinstance(ann, HighlightAnnotation):
-            return "highlight", "Fosforlu"
+            return "highlight", "Vurgu"
         if isinstance(ann, RedactionAnnotation):
             return ("edit_text", "Silinen orijinal metin") if getattr(ann, "quiet", False) \
                 else ("redact", "Sansür (kalıcı)")

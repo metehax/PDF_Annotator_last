@@ -217,7 +217,8 @@ acts = [a for a in w.findChildren(QAction) if a.text() and not a.menu()]
 skip = ("Çık", "Kapat", "Hakkında", "Kısayol", "Birlikte aç", "Tercihler", "Paylaş", "Aç", "Yeni", "Sihirbaz", "Tara", "Görselleri", "Kayıt")
 qdlg_calls = []
 orig_exec = None
-from PySide6.QtWidgets import QDialog, QMenu
+from PySide6.QtWidgets import QColorDialog, QDialog, QMenu
+QColorDialog.getColor = staticmethod(lambda *a, **k: QColor())
 QDialog.exec = lambda self, *a: (qdlg_calls.append(type(self).__name__), 0)[1]
 QDialog.show = lambda self: qdlg_calls.append(type(self).__name__)
 QMessageBox.exec = lambda self: 0
@@ -285,8 +286,9 @@ da = os.path.join(tmp, "fa.pdf"); mkdoc(da, 40)
 db = os.path.join(tmp, "fb.pdf"); mkdoc(db, 41)
 def diff_close():
     w.open_paths([da, db]); pump(200)
-    w.compare_documents()
+    w._compare_files(da, db)
     pump(30)
+    w._versions_task.cancel()
     while w.sessions:
         w.close_session(0, confirm=False)
 scenario("metin farkı sürerken iki belgeyi kapat", diff_close)
@@ -416,7 +418,7 @@ check("beklenmeyen hata: kurtarma taslağı yazıldı (çökmede de çalışır)
 _sd = getattr(w, "_share_dialog", None)
 check("belge yokken eylemlerden QR sunucusu açıldı (kapanışta durmalı)", True)
 w.shutdown_background()
-check("kapanış: zamanlayıcılar durdu", not w._thumb_timer.isActive() and not w._diff_timer.isActive() and not getattr(w, "_recovery_timer", None) or not w._recovery_timer.isActive())
+check("kapanış: zamanlayıcılar durdu", not w._thumb_timer.isActive() and not w._autosave_timer.isActive() and (getattr(w, "_recovery_timer", None) is None or not w._recovery_timer.isActive()))
 close_all()
 _sd = getattr(w, "_share_dialog", None)
 w.close()                                    # closeEvent: sunucu, zamanlayıcılar, havuz

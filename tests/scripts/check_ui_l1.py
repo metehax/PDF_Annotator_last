@@ -69,7 +69,7 @@ def mkpdf(name, text="x"):
 w = setup_window()
 
 # ---------------- Ayarlar düğmesi + kategoriler ----------------
-check("üst çubukta Ayarlar düğmesi", w.btn_settings.text() == "Ayarlar" and w.btn_settings.isVisible())
+check("menüde Ayarlar (Ctrl+,)", any(a.text() == "Ayarlar…" and a.shortcut().toString() == "Ctrl+," for a in w.findChildren(QAction)))
 dlg = w.open_preferences()
 pump(100)
 check("kategoriler: 7 sayfa soldaki listede", [dlg.nav.item(i).text() for i in range(dlg.nav.count())] == list(prefs.CATEGORIES) == [
@@ -79,19 +79,19 @@ dlg.show_category("Görünüm")
 check("show_category sayfayı değiştirir", dlg.stack.currentIndex() == 1 and dlg.current_category() == "Görünüm")
 check("mevcut denetimler yerinde (tema, çalışma klasörü, güncelleme)", all(hasattr(dlg, a) for a in ("cb_theme", "root_edit", "chk_upd", "chk_rec", "chk_last", "keys")))
 check("Kısayollar sayfası dolu", dlg.keys.topLevelItemCount() > 10)
-dlg.chk_labels.setChecked(True)
-check("Düğmelerde yazı: undo/redo yazı alır", w.btn_undo.text() == "Geri al" and w.btn_redo.text() == "Yinele")
-dlg.chk_labels.setChecked(False)
-check("Düğmelerde yazı kapanınca kalkar", w.btn_undo.text() == "")
+dlg.chk_tabs.setChecked(True)
+check("sekme şeridi ayardan açılır", w.act_tabs.isChecked() and str(w.settings.value("showTabs")).lower() == "true")
+dlg.chk_tabs.setChecked(False)
+check("sekme şeridi ayardan kapanır", not w.act_tabs.isChecked())
 dlg.cb_tabw.setCurrentIndex(dlg.cb_tabw.findData("compact"))
 check("sekme genişliği ayarı kalıcı", str(w.settings.value("ui/tab_width")) == "compact")
 dlg.cb_tabw.setCurrentIndex(dlg.cb_tabw.findData("normal"))
 dlg.accept()
 
 # ---------------- Paylaş menüsü ----------------
-check("Paylaş düğmesi: Telefona gönder · Bulut · Konum", [a.text() for a in w.btn_share.menu().actions()] == [
-    "Telefona gönder…", "Bulut klasörüne kaydet…", "Dosya konumunu aç"])
-check("Paylaş: belge yokken bulut/konum pasif", not any(a.isEnabled() for a in w.btn_share.menu().actions()[1:]))
+share = [a for a in w.export_menu.actions() if a.text() in ("Telefona gönder (QR)…", "Bulut klasörüne kaydet…", "Dosya konumunu aç")]
+check("Dışa aktar menüsü: Telefona gönder · Bulut · Konum", len(share) == 3)
+check("Paylaş: belge yokken pasif", not any(a.isEnabled() for a in share))
 
 # ---------------- e-posta izi yok ----------------
 hits = []
@@ -184,14 +184,17 @@ w.clear_recent()
 check("Listeyi temizle: liste boşalır", w._recent_paths() == [])
 
 # ---------------- karşılama kartları ----------------
-check("karşılama: Aç · Tara · Telefondan al · Birleştir · Böl", [w.welcome.cards[k].text() for k in ("open", "scan", "phone", "merge", "split")] == [
-    "Aç", "Tara", "Telefondan al", "Birleştir", "Böl"])
+check("karşılama: Dosya aç + Tara · Telefondan al · Birleştir · Böl", w.welcome.btn_open.text() == "Dosya aç" and [
+    w.welcome.cards[k].text() for k in ("scan", "phone", "merge", "split")] == ["Tara", "Telefondan al", "Birleştir", "Böl"])
 calls = []
 w.open_pdf = lambda: calls.append("open")
 w.scan_command = lambda *a, **k: calls.append("scan")
 w.open_share = lambda: calls.append("phone")
 w.merge_pdfs = lambda: calls.append("merge")
-for k in ("open", "scan", "phone", "merge"):
+w.welcome.openRequested.disconnect()
+w.welcome.openRequested.connect(lambda: w.open_pdf())
+w.welcome.btn_open.click()
+for k in ("scan", "phone", "merge"):
     w.welcome.cards[k].click()
 check("kartlar ilgili eylemi çağırır", calls == ["open", "scan", "phone", "merge"], str(calls))
 
