@@ -1,8 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller (onedir): pyinstaller --noconfirm pdfannotator.spec  →  dist\PDF Annotator\
+import importlib.util
 import os
 import sys
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo)
 
@@ -30,6 +31,7 @@ version_info = VSVersionInfo(
 
 datas = [
     (os.path.join(ROOT, "resources", "tessdata"), "tessdata"),
+    (os.path.join(ROOT, "resources", "ses"), "ses"),        # yerleşik Türkçe ses
     (os.path.join(ROOT, "resources", "fonts"), "fonts"),
     (os.path.join(SRC, "ui", "tuval.ico"), "ui"),
     (os.path.join(ROOT, "LICENSE"), "lisanslar"),
@@ -43,6 +45,9 @@ datas += collect_data_files("pyhanko_certvalidator")
 if not KURUMSAL:
     datas += collect_data_files("segno")
 datas += collect_data_files("openpyxl")
+datas += copy_metadata("normalizer_tr")                     # lisans metinleri dist-info içinde
+datas += [(os.path.join(os.path.dirname(importlib.util.find_spec("onnxruntime").origin), n), "onnxruntime")
+          for n in ("LICENSE", "ThirdPartyNotices.txt")]
 
 # serbest iş parçacıklı/abi3t Python'da eklentiler (cryptography _rust vb.) python3t.dll ister; PyInstaller bulmaz
 binaries = []
@@ -55,15 +60,16 @@ binaries += collect_dynamic_libs("pillow_heif")          # HEIC: libheif ve bağ
 
 hiddenimports = ["pdf2docx", "pyhanko", "openpyxl", "cv2", "pymupdf", "fitz", "numpy", "PIL",
                  "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork", "PySide6.QtTextToSpeech",
-                 "olefile", "pillow_heif", "docx"]
+                 "PySide6.QtMultimedia", "olefile", "pillow_heif", "docx", "onnxruntime", "normalizer_tr"]
 for pkg in ("pyhanko", "pyhanko_certvalidator", "pdf2docx", "openpyxl", *(() if KURUMSAL else ("segno",))):
     hiddenimports += collect_submodules(pkg)
 # uygulama modülleri açıkça içe aktarılmayanlar (ör. selftest) de gelsin
 hiddenimports += ["selftest", "appinfo"] + collect_submodules("ui")
 
-excludes = ["pymupdf.layout", "pymupdf4llm", "onnxruntime", "tkinter", "matplotlib", "pytest", "_pytest", "pyflakes", "IPython", "notebook", "unittest",
+# onnxruntime yalnız trvoice'un içinde, ses ilk kez istenince yüklenir; pymupdf.layout dışarıda kaldıkça açılışa karışmaz
+excludes = ["pymupdf.layout", "pymupdf4llm", "onnxruntime.quantization", "onnxruntime.transformers", "onnxruntime.tools", "tkinter", "matplotlib", "pytest", "_pytest", "pyflakes", "IPython", "notebook", "unittest",
             "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick",
-            "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts", "PySide6.QtDataVisualization"]
+            "PySide6.QtQml", "PySide6.QtCharts", "PySide6.QtDataVisualization"]
 
 if KURUMSAL:
     excludes += YASAK
@@ -71,6 +77,20 @@ if KURUMSAL:
 
 a = Analysis([os.path.join(SRC, "main_window.py")], pathex=[SRC], binaries=binaries, hookspath=[os.path.join(HERE, "pyi_hooks")], datas=datas, hiddenimports=hiddenimports,
              excludes=excludes, noarchive=False)
+# Kullanılmayan büyük DLL'ler: ses yalnız QAudioSink ile çalınır (ffmpeg gerekmez); onnxruntime.dll C arayüzü içindir,
+# Python eklentisi (.pyd) onu kullanmaz. OpenCV'nin video DLL'i, Qt sanal klavyesi (ve yalnız onun çektiği QML/Quick) ile
+# Qt'nin PDF resim eklentisi hiç kullanılmaz; girmezlerse paket küçülür, FFmpeg/QtVirtualKeyboard/PDFium lisansı da gerekmez
+GEREKSIZ = ("avcodec-", "avformat-", "avutil-", "swresample-", "swscale-", "ffmpegmediaplugin", "windowsmediaplugin",
+            "onnxruntime.dll", "onnxruntime_providers_shared.dll", "opencv_videoio_ffmpeg", "qtvirtualkeyboardplugin",
+            "qt6virtualkeyboard", "qt6qml", "qt6quick", "qpdf.dll", "qt6pdf.dll")
+a.binaries = [b for b in a.binaries if not os.path.basename(b[0]).lower().startswith(GEREKSIZ)]
+# Pakete gerçekten giren her bileşenin lisans metni ve tam sürümü: lisanslar\\bilesenler
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import lisans_topla
+_lis = os.path.join(workpath, "bilesenler")
+_ust = [n for n, *_ in a.pure] + [n.replace("\\", "/").split("/")[0].split(".")[0] for n, *_ in a.binaries]
+lisans_topla.collect(_ust, _lis)
+a.datas += [(os.path.join("lisanslar", "bilesenler", f), os.path.join(_lis, f), "DATA") for f in sorted(os.listdir(_lis))]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=appinfo.APP_NAME, console=False,
           icon=os.path.join(HERE, "app.ico"), version=version_info, upx=False)

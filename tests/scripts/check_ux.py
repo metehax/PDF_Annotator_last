@@ -19,6 +19,7 @@ def check(name, cond, extra=""):
     print(("OK   " if cond else "FAIL ") + name + (f"  [{extra}]" if extra and not cond else ""))
 
 
+import appinfo
 import main_window as mw
 import workspace
 from models import RedactionAnnotation, TextAnnotation
@@ -478,6 +479,10 @@ from ui.icons import _PATHS
 check("kullanılan tüm ikon adları ikon setinde", all(i.strip('"') in _PATHS for _, i, _ in rows if i != "None"))
 alltexts = [a.text() for m in menus.values() for a in m.actions() if not a.isSeparator()] + [a.text() for a in w.findChildren(QAction) if a.text()]
 long_ = sorted({t for t in alltexts if len(t) > 40})
+about = []
+real_about, QMessageBox.about = QMessageBox.about, lambda *a: about.append(a[2])
+w._show_about(); QMessageBox.about = real_about
+check("Hakkında: lisans, garanti ve kaynak kodu adresi", all(x in about[0] for x in ("AGPL-3.0", "garanti", appinfo.SOURCE_URL, appinfo.VERSION)))
 check("menü etiketleri ≤ 40 karakter", not long_, str(long_))
 check("pencere/ek bilgi açan eylemler '…' ile bitiyor, anında çalışanlar bitmiyor (örnekler)",
       all(t.endswith("…") for t in ("Fotoğraftan belge tara…", "Düzleştir ve kaydet…", "Ayarlar…")) and not any(t.endswith("…") for t in ("Sayfayı sil", "Dosya konumunu aç", "Sayfayı kopyala")))

@@ -50,9 +50,9 @@ ROUTES["/gh.json"] = {"tag_name": "v9.1.0", "body": "Notlar", "assets": [
     {"name": "PDF-Annotator-Setup-9.1.0.exe", "browser_download_url": B + "/setup.exe", "size": len(PAYLOAD),
      "digest": "sha256:" + SHA}]}
 ROUTES["/gh2.json"] = {"tag_name": "v9.2.0", "assets": [
-    {"name": "PDF-Annotator-Setup-9.2.0.exe", "browser_download_url": B + "/setup.exe"},
-    {"name": "PDF-Annotator-Setup-9.2.0.exe.sha256", "browser_download_url": B + "/s.sha256"}]}
-ROUTES["/s.sha256"] = (SHA + "  PDF-Annotator-Setup-9.2.0.exe\n").encode()
+    {"name": "Tuval-Setup-9.2.0.exe", "browser_download_url": B + "/setup.exe"},
+    {"name": "Tuval-Setup-9.2.0.exe.sha256", "browser_download_url": B + "/s.sha256"}]}
+ROUTES["/s.sha256"] = (SHA + "  Tuval-Setup-9.2.0.exe\n").encode()
 
 # sürüm mantığı
 check("1.2.10 > 1.2.9", updater.is_newer("1.2.10", "1.2.9"))

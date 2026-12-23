@@ -2,7 +2,7 @@
 
 Kullanım:  python tools\\make_release.py [--base https://github.com/SAHIP/DEPO/releases/download/vSURUM] [--notes notlar.md]
 `--base` verilmezse UPDATE_URL bir GitHub API adresiyse ondan türetilir.
-Çıktı: dist\\PDF-Annotator-Setup-<sürüm>.exe.sha256 ve dist\\latest.json (GitHub Release'e kurucuyla birlikte yükleyin)."""
+Çıktı: dist\\Tuval-Setup-<sürüm>.exe.sha256 ve dist\\latest.json (GitHub Release'e kurucuyla birlikte yükleyin)."""
 import argparse
 import hashlib
 import json
@@ -34,7 +34,7 @@ def main(argv=None):
     ap.add_argument("--notes", default="")
     a = ap.parse_args(argv)
     v = appinfo.VERSION
-    setup = os.path.join(ROOT, "dist", f"PDF-Annotator-Setup-{v}.exe")
+    setup = os.path.join(ROOT, "dist", f"Tuval-Setup-{v}.exe")
     if not os.path.isfile(setup):
         sys.exit(f"Kurucu yok: {setup} (önce build.bat)")
     base = (a.base or base_from_update_url(appinfo.UPDATE_URL, v)).rstrip("/")

@@ -4,8 +4,9 @@ import sys
 
 APP_NAME = "PDF Annotator"
 APP_TITLE = "Tuval"          # görünen ad. APP_NAME (exe, kurulum ve ayar klasörü) eski kurulumlar güncellenebilsin diye değişmez
-VERSION = "2.0.0"
-PUBLISHER = "PDF Annotator"
+VERSION = "2.1.0"
+PUBLISHER = "metehax"
+SOURCE_URL = "https://github.com/metehax/PDF_Annotator_last"      # AGPL: kaynak kodun adresi (Hakkında, telefon sayfası)
 APP_ID = "{8E5C7A41-3B9D-4F26-A1C0-6D2B94E7F315}"   # sabit GUID: kurucu ve güncelleme aynısını kullanır
 try:                                        # kurumsal derleme bu dosyayı üretir (build.bat kurumsal); depoda yoktur
     from _kurumsal import KURUMSAL

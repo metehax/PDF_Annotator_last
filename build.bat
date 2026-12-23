@@ -20,6 +20,7 @@ if not defined PY (echo HATA: Python bulunamadi. & exit /b 1)
 
 if not exist "resources\tessdata\tur.traineddata" goto :notess
 if not exist "resources\tessdata\eng.traineddata" goto :notess
+%PY% tools\ses_indir.py --denetle || goto :noses
 
 rem Temiz derleme ortami: .venv'e dokunmaz
 if exist "%BVENV%" rmdir /s /q "%BVENV%"
@@ -50,7 +51,7 @@ if not defined ISCC (echo UYARI: Inno Setup 6 yok; kurucu atlandi ^(winget insta
 "%VP%" -c "import sys;sys.path.insert(0,'src');import appinfo;print(appinfo.APP_ID.strip(chr(123)+chr(125)))" > build\id.txt
 set /p APPGUID=<build\id.txt
 "%ISCC%" /Qp "/DAppVersion=%APPVER%" "/DAppGuid=%APPGUID%" packaging\kurulum.iss || goto :hata
-powershell -NoProfile -Command "Get-FileHash 'dist\PDF-Annotator-Setup-%APPVER%.exe' -Algorithm SHA256 | ForEach-Object { 'SHA-256: ' + $_.Hash }"
+powershell -NoProfile -Command "Get-FileHash 'dist\Tuval-Setup-%APPVER%.exe' -Algorithm SHA256 | ForEach-Object { 'SHA-256: ' + $_.Hash }"
 goto :bitti
 :zip
 echo [6/6] Kurumsal ZIP...
@@ -65,6 +66,9 @@ exit /b 0
 
 :notess
 echo HATA: resources\tessdata\tur.traineddata ve eng.traineddata gerekli (once kur.bat).
+exit /b 1
+:noses
+echo HATA: Turkce okuma sesi gerekli. Once: %PY% tools\ses_indir.py
 exit /b 1
 :hata
 if exist "src\_kurumsal.py" del "src\_kurumsal.py"

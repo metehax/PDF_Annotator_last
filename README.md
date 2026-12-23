@@ -2,7 +2,7 @@
 
 **PDF ve resimlerinizi tek bir tuval üzerinde düzenleyin.** Windows için, Türkçe, belgeler bilgisayarınızda kalır.
 
-*(Eski adı: PDF Annotator. 1.x kullanıyorsanız program 2.0'a kendini günceller; belgeleriniz ve ayarlarınız kalır.)*
+*(1.x sürümünü kullanıyorsanız program kendini günceller; belgeleriniz ve ayarlarınız kalır.)*
 
 ![Tuval: açık belgeler kart olarak, gruplar ve hazır akış](docs/tuval.png)
 
@@ -11,7 +11,7 @@
 | | |
 |---|---|
 | **Tuval** | Açık belgeler kart olur: taşıyın, gruplayın, yan yana açın, birleştirin. Klasörü sürükleyin, klasör kartı olarak dursun. |
-| **Okuma modu** (F9) | Yalnız sayfa kalır. Gündüz, sepya, gece gibi ışık modları, süre ve sayfa sayacı, günlük hedef, okuma çizgisi, kendiliğinden kaydırma, sesli okuma; belge kaldığı yerden açılır |
+| **Okuma modu** (F9) | Yalnız sayfa kalır. Gündüz, sepya, gece gibi ışık modları, süre ve sayfa sayacı, günlük hedef, okuma çizgisi, kendiliğinden kaydırma, Türkçe sesli okuma (internetsiz, ses programla gelir); belge kaldığı yerden açılır |
 | **Düzenleme** | Yazı ekleme ve var olan yazıyı değiştirme, çizim, damga, imza, yapışkan not, tıklanabilir bağlantı, içindekiler, sayfa ekleme/silme/taşıma |
 | **Vurgu ve notlar** | Yazıyı izleyen vurgu, altı ve üstü çizili, açıklama. İşaretler PDF'e gerçek açıklama olarak yazılır; başka programların işaretleri de burada düzenlenir. Hepsinin özeti Word, PDF ya da metin olarak alınır |
 | **Ölçüm** | Planda uzunluk ve alan; ölçek seçilir ya da bilinen bir uzunluktan bulunur |
@@ -31,7 +31,7 @@ Aradığınız şeyin yerini bilmiyorsanız **Ctrl+K**'ya basıp yazın: "karart
 
 ## Kurulum
 
-1. [**Son sürümü**](https://github.com/metehax/PDF_Annotator_last/releases/latest) açın, **Assets** altından `PDF-Annotator-Setup-<sürüm>.exe` dosyasını indirin.
+1. [**Son sürümü**](https://github.com/metehax/PDF_Annotator_last/releases/latest) açın, **Assets** altından `Tuval-Setup-<sürüm>.exe` dosyasını indirin.
 2. Çift tıklayın. Program henüz imzalı olmadığı için Windows "bilinmeyen yayıncı" uyarısı verebilir: **Daha fazla bilgi → Yine de çalıştır**.
 3. Başlat menüsünden **Tuval**'i açın.
 
@@ -75,5 +75,6 @@ Testler: `pip install -r requirements-dev.txt`, sonra `python -m pytest`.
 
 ## Lisans
 
-Tuval'in kaynak kodu [MIT](LICENSE) lisanslıdır. Hazır paketler PyMuPDF içerdiği için AGPL-3.0 koşullarıyla dağıtılır.
+Tuval'in kaynak kodu [MIT](LICENSE) lisanslıdır. Hazır paketler PyMuPDF içerdiği için AGPL-3.0 koşullarıyla,
+garanti verilmeden dağıtılır. Tuval bağımsız bir projedir; GRAHL software design'ın "PDF Annotator" ürünüyle ilgisi yoktur.
 Ayrıntı ve kullanılan bileşenler: [docs/lisanslar/UCUNCU_TARAF.md](docs/lisanslar/UCUNCU_TARAF.md)

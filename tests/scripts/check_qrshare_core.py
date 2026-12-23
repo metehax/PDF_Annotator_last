@@ -14,6 +14,7 @@ def check(name, cond, extra=""):
     print(("OK   " if cond else "FAIL ") + name + (f"  [{extra}]" if extra and not cond else ""))
 
 
+import appinfo
 import qrshare
 
 pdf = fitz.open(); pdf.new_page().insert_text((72, 80), "merhaba"); data = pdf.tobytes(); pdf.close()
@@ -38,6 +39,7 @@ check("anahtar rastgele ve uzun", len(tok) >= 20 and qrshare.ShareServer("x").to
 st, body, hd = req("GET", f"/{tok}/")
 check("sayfa 200", st == 200 and b"Kamerayla" in body and b"capture" in body, st)
 check("sayfa guvenlik basliklari", "default-src" in hd.get("Content-Security-Policy", "") and hd.get("Cache-Control") == "no-store")
+check("AGPL: sayfada kaynak kodu adresi (anahtar sizdirmadan)", appinfo.SOURCE_URL.encode() in body and b'rel="noreferrer' in body and b"__SOURCE__" not in body)
 check("anahtarsiz yol 404", req("GET", "/")[0] == 404 and req("GET", "/yanlis/")[0] == 404)
 check("yanlis anahtar yukleme 404", req("POST", "/yanlis/up", b"%PDF-1", {"X-Filename": "a.pdf"})[0] == 404)
 check("anahtar sonuna / eklenir", req("GET", f"/{tok}")[0] == 301)

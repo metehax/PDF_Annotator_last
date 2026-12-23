@@ -25,7 +25,8 @@ MODULES = [
     "mw_reader", "mw_marks", "mw_outline", "ui.reader", "ui.present", "ui.linkdlg", "ui.summary", "ui.foldersearch",
     # üçüncü taraf: dinamik içe aktarılanlar PyInstaller'da kolay eksik kalır
     "pymupdf", "pdf2docx", "pyhanko.sign", "pyhanko.pdf_utils.reader", "segno", "openpyxl", "cv2", "numpy", "PIL",
-    "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork", "PySide6.QtTextToSpeech", "olefile", "pillow_heif", "docx",
+    "PySide6.QtSvg", "PySide6.QtPrintSupport", "PySide6.QtNetwork", "PySide6.QtTextToSpeech", "PySide6.QtMultimedia",
+    "trvoice", "onnxruntime", "normalizer_tr", "olefile", "pillow_heif", "docx",
 ]
 KURUMSAL_YOK = ("qrshare", "ui.share", "segno")          # kurumsal pakette BULUNMAMASI gerekenler
 if appinfo.KURUMSAL:
@@ -94,6 +95,18 @@ def run(argv):
             raise RuntimeError("fonts/ boş")
         return "tessdata=" + ",".join(have)
     step("tessdata + fontlar", resources)
+
+    def licences():
+        if not appinfo.frozen():
+            return "yalnız pakette denetlenir"
+        d = os.path.join(appinfo.app_dir(), "lisanslar")
+        need = ["AGPL-3.0.txt", "GPL-3.0.txt", "LGPL-3.0.txt", "Apache-2.0.txt", "Lucide-ISC.txt", "UCUNCU_TARAF.md",
+                *(os.path.join("bilesenler", f) for f in ("SURUMLER.txt", "Python.txt", "pymupdf.txt", "PySide6.txt", "numpy.txt"))]
+        gone = [n for n in need if not os.path.isfile(os.path.join(d, n))]
+        if gone:
+            raise RuntimeError("lisans metni eksik: " + ", ".join(gone))
+        return f"{len(os.listdir(os.path.join(d, 'bilesenler'))) - 1} bileşen"
+    step("lisans metinleri", licences)
 
     def icons():
         from ui import icons as ic
@@ -200,6 +213,27 @@ def run(argv):
             raise RuntimeError("sesli okuma eklentisi yok")
         return ", ".join(got)
     step("sesli okuma", voices)
+
+    def turkish_voice():
+        import numpy as np
+        import trvoice
+        from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+        voice = trvoice.TurkishVoice()
+        if voice.speakable("Saat 14:30") != "saat on dört otuz":
+            raise RuntimeError("sayı okunuşu yanlış")
+        a = np.concatenate(list(voice.stream("Merhaba, bu bir deneme cümlesidir.")))
+        if not 1.0 < len(a) / trvoice.RATE < 6.0 or float(np.sqrt((a ** 2).mean())) < 0.01:
+            raise RuntimeError(f"ses üretilemedi ({len(a) / trvoice.RATE:.1f} sn)")
+        dev = QMediaDevices.defaultAudioOutput()
+        if dev.isNull():
+            return f"{len(a) / trvoice.RATE:.1f} sn ses; bu bilgisayarda ses çıkışı yok"
+        sink = QAudioSink(dev, dev.preferredFormat() or QAudioFormat())
+        sink.setVolume(0.0)
+        if sink.start() is None:
+            raise RuntimeError("ses çıkışı açılamadı: " + sink.error().name)
+        sink.reset()
+        return f"{len(a) / trvoice.RATE:.1f} sn ses, çıkış açılıyor"
+    step("yerleşik Türkçe ses", turkish_voice)
 
     def window():
         import main_window

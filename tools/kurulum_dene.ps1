@@ -2,7 +2,7 @@
 # Kullanım: powershell -ExecutionPolicy Bypass -File tools\kurulum_dene.ps1
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot
-$setup = Get-ChildItem "$root\dist\PDF-Annotator-Setup-*.exe" | Select-Object -First 1
+$setup = Get-ChildItem "$root\dist\Tuval-Setup-*.exe" | Select-Object -First 1
 $d = Join-Path $env:TEMP "pdfa_inst"
 $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E5C7A41-3B9D-4F26-A1C0-6D2B94E7F315}_is1"
 $docs = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "PDF Annotator"

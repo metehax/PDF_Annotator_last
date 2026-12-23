@@ -1,8 +1,8 @@
 """
 ui/icons.py
 ===========
-Uygulamanın kendi ikon seti: 24x24 görünüm kutusunda, ince çizgili
-(stroke), gövdesi açık tonla dolu (`_DUO`) SVG'ler. Renk SVG'ye gömülmez; çizim anında aktif temadan
+Uygulamanın ikon seti (bir bölümü Lucide'dan alındı ya da uyarlandı: ISC ve MIT,
+docs/lisanslar/Lucide-ISC.txt): 24x24 görünüm kutusunda, ince çizgili (stroke), gövdesi açık tonla dolu (`_DUO`) SVG'ler. Renk SVG'ye gömülmez; çizim anında aktif temadan
 (ui.theme) ve düğmenin durumundan (normal / üzerinde / devre dışı /
 seçili) seçilir. Böylece tema değişince ikonlar da kendiliğinden uyar.
 

@@ -1,4 +1,4 @@
-Tuval (eski adıyla PDF Annotator)
+Tuval
 
 PDF ve resimler için işaretleme, düzenleme, OCR, filigran, karşılaştırma, form, imza ve
 dönüştürme aracı. Belgeleriniz bilgisayarınızdan çıkmaz.
@@ -9,3 +9,8 @@ Kurulum notları
   "Daha fazla bilgi" -> "Yine de çalıştır".
 - Kaldırma: Ayarlar -> Uygulamalar (ya da Denetim Masası -> Program Ekle/Kaldır).
   Belgeleriniz ve çalışma klasörünüz size sorulmadan silinmez.
+
+Lisans
+- Ücretsizdir; GNU AGPL-3.0 koşullarıyla, garanti verilmeden dağıtılır.
+  Kaynak kodu: https://github.com/metehax/PDF_Annotator_last
+- Kullanılan bileşenlerin lisans metinleri kurulum klasöründe: _internal\lisanslar

@@ -25,6 +25,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict, List, Optional
 from urllib.parse import quote, unquote
 
+import appinfo
+
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp")
 ALLOWED_EXTS = (".pdf",) + IMAGE_EXTS
 MAX_FILE_BYTES = 200 * 1024 * 1024
@@ -111,7 +113,7 @@ def qr_png(url: str, scale: int = 8) -> bytes:
 PAGE = """<!doctype html>
 <html lang="tr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>PDF Annotator</title>
+<meta name="robots" content="noindex"><title>Tuval</title>
 <style>
 :root{--bg:#f4f5f7;--card:#fff;--text:#16181d;--muted:#5a606a;--accent:#3e63f2;--ok:#1f9d57;--bad:#dc3a3a;--line:#e2e4e8}
 @media(prefers-color-scheme:dark){:root{--bg:#141518;--card:#1b1c20;--text:#e9eaed;--muted:#a3a7b0;--accent:#5b7cfa;--ok:#3fb97a;--bad:#f05252;--line:#2a2c31}}
@@ -139,6 +141,7 @@ input[type=file]{display:none}.hint{color:var(--muted);font-size:13px;margin:6px
 <p class="hint">PDF ve resim dosyaları kabul edilir (en çok __MAX__ MB). Dosyalar doğrudan bilgisayardaki uygulamada açılır.</p>
 <div id="up"></div><p class="hint" id="sum"></p></div>
 <div class="card" id="dlcard" style="display:none"><h2>Bilgisayardan indir</h2><div id="dl"></div></div>
+<p class="hint">Tuval, açık kaynak (AGPL-3.0): <a class="dl" rel="noreferrer noopener" target="_blank" href="__SOURCE__">kaynak kodu</a></p>
 <script>
 const $=s=>document.querySelector(s);let queue=[],busy=false,sent=0;
 function add(files){for(const f of files)queue.push(f);next()}
@@ -169,7 +172,7 @@ poll();setInterval(poll,4000);
 PIN_PAGE = """<!doctype html>
 <html lang="tr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>PDF Annotator</title>
+<meta name="robots" content="noindex"><title>Tuval</title>
 <style>
 :root{--bg:#f4f5f7;--card:#fff;--text:#16181d;--muted:#5a606a;--accent:#3e63f2;--bad:#dc3a3a;--line:#e2e4e8}
 @media(prefers-color-scheme:dark){:root{--bg:#141518;--card:#1b1c20;--text:#e9eaed;--muted:#a3a7b0;--accent:#5b7cfa;--bad:#f05252;--line:#2a2c31}}
@@ -180,7 +183,7 @@ input{width:100%;padding:14px;font-size:24px;letter-spacing:8px;text-align:cente
 button{display:block;width:100%;margin-top:12px;padding:14px;border:0;border-radius:12px;background:var(--accent);color:#fff;font-size:16px;font-weight:600}
 #msg{margin-top:10px;font-size:14px;color:var(--bad);min-height:20px}
 </style></head><body><div class="card">
-<h1>PIN gerekli</h1><p>Bilgisayardaki PDF Annotator penceresinde görünen __DIGITS__ haneli PIN'i girin.</p>
+<h1>PIN gerekli</h1><p>Bilgisayardaki Tuval penceresinde görünen __DIGITS__ haneli PIN'i girin.</p>
 <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="__DIGITS__" placeholder="______">
 <button id="go">Devam</button><div id="msg"></div></div>
 <script>
@@ -289,7 +292,7 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._json(401, {"ok": False, "auth": True, "error": "PIN gerekli."}, close=True)
         elif rest == [""]:
-            page = PAGE.replace("__MAX__", str(self.share.max_bytes // (1024 * 1024)))
+            page = PAGE.replace("__MAX__", str(self.share.max_bytes // (1024 * 1024))).replace("__SOURCE__", appinfo.SOURCE_URL)
             self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra={
                 "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"})
         elif rest == ["list"]:
