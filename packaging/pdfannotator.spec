@@ -32,6 +32,8 @@ datas = [
     (os.path.join(ROOT, "resources", "tessdata"), "tessdata"),
     (os.path.join(ROOT, "resources", "fonts"), "fonts"),
     (os.path.join(SRC, "ui", "tuval.ico"), "ui"),
+    (os.path.join(ROOT, "LICENSE"), "lisanslar"),
+    (os.path.join(ROOT, "docs", "lisanslar"), "lisanslar"),
 ]
 KURUMSAL = appinfo.KURUMSAL                 # build.bat kurumsal: QR aktarımı ve internet tüneli pakete girmez
 YASAK = ["qrshare", "ui.share", "segno"]

@@ -67,3 +67,8 @@ calistir.bat     # programı açar
 Kod yapısı ve kararlar: [docs/GELISTIRICI.md](docs/GELISTIRICI.md) · Paketleme ve yayın: [docs/YAYIN.md](docs/YAYIN.md) · Sürüm notları: [docs/](docs/)
 
 Testler: `pip install -r requirements-dev.txt`, sonra `python -m pytest`.
+
+## Lisans
+
+Tuval'in kaynak kodu [MIT](LICENSE) lisanslıdır. Hazır paketler PyMuPDF içerdiği için AGPL-3.0 koşullarıyla dağıtılır.
+Ayrıntı ve kullanılan bileşenler: [docs/lisanslar/UCUNCU_TARAF.md](docs/lisanslar/UCUNCU_TARAF.md)
