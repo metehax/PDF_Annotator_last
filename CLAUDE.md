@@ -150,7 +150,7 @@ Adlar 1.3.0'dan sonra birleşti: `workflow.py` = şablonlu iş akışı penceres
 
 ## Sürümler ve paketler
 - Görünen ad `appinfo.APP_TITLE` = Tuval; `APP_NAME`, exe adı, AppId ve kurulum/çalışma klasörü **PDF Annotator** kalır (kurulu sürümler güncellenebilsin). Kurucu dosyası `Tuval-Setup-<sürüm>.exe`: bütün eski güncelleyiciler `*setup*.exe` arar. "PDF Annotator" başka bir firmanın (GRAHL) markasıdır: görünen hiçbir yere yazma.
-- Lisans: yeni bağımlılık = `docs/lisanslar/UCUNCU_TARAF.md`'ye satır (AGPL-3.0 ile uyumlu olmalı; ticari kullanıma kapalı ses/model/veri alınmaz). Metinleri `tools/lisans_topla.py` derlemede toplar, metni olmayan bileşen derlemeyi durdurur. Başka yerden alınan ikon/kod kaynağıyla yazılır.
+- Lisans: yeni bağımlılık = `docs/lisanslar/UCUNCU_TARAF.md`'ye satır (AGPL-3.0 ile uyumlu olmalı; ticari kullanıma kapalı ses/model/veri alınmaz). Metinleri `tools/lisans_topla.py` derlemede toplar, metni olmayan bileşen derlemeyi durdurur; PyMuPDF/PySide6/lxml sürümü değişince `tools/gomulu_lisanslar.py` yeniden çalıştırılır. Başka yerden alınan ikon/kod kaynağıyla yazılır.
 - `build.bat` bireysel (`dist\`, kurucu); `build.bat kurumsal` (`dist_kurumsal\`, ZIP): `src/_kurumsal.py` üretir → `appinfo.KURUMSAL`, `UPDATE_URL` boş, `qrshare`/`ui.share`/`segno` pakete girmez, `KURUMSAL.txt` yazılır; `tools/kurumsal_paket.py` bunları denetlemeden ZIP üretmez.
 - Telefon/QR'a ya da güncellemeye değen yeni arayüz `appinfo.KURUMSAL` iken gizlenir ve `ui.share`/`qrshare` yalnız işlev içinde içe aktarılır.
 - `requirements.txt` PyMuPDF ve PySide6 sürümünü sabitler; yükseltirken bütün testler koşulur.

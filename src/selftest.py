@@ -100,7 +100,7 @@ def run(argv):
         if not appinfo.frozen():
             return "yalnız pakette denetlenir"
         d = os.path.join(appinfo.app_dir(), "lisanslar")
-        need = ["AGPL-3.0.txt", "GPL-3.0.txt", "LGPL-3.0.txt", "Apache-2.0.txt", "Lucide-ISC.txt", "UCUNCU_TARAF.md",
+        need = ["AGPL-3.0.txt", "GPL-3.0.txt", "LGPL-3.0.txt", "Apache-2.0.txt", "Lucide-ISC.txt", "UCUNCU_TARAF.md", "GOMULU_BILESENLER.txt",
                 *(os.path.join("bilesenler", f) for f in ("SURUMLER.txt", "Python.txt", "pymupdf.txt", "PySide6.txt", "numpy.txt"))]
         gone = [n for n in need if not os.path.isfile(os.path.join(d, n))]
         if gone:

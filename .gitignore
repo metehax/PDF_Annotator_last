@@ -12,3 +12,4 @@ dist_kurumsal/
 build_kurumsal/
 .buildvenv_kurumsal/
 src/_kurumsal.py
+src/selftest.txt

@@ -79,10 +79,12 @@ a = Analysis([os.path.join(SRC, "main_window.py")], pathex=[SRC], binaries=binar
              excludes=excludes, noarchive=False)
 # Kullanılmayan büyük DLL'ler: ses yalnız QAudioSink ile çalınır (ffmpeg gerekmez); onnxruntime.dll C arayüzü içindir,
 # Python eklentisi (.pyd) onu kullanmaz. OpenCV'nin video DLL'i, Qt sanal klavyesi (ve yalnız onun çektiği QML/Quick) ile
-# Qt'nin PDF resim eklentisi hiç kullanılmaz; girmezlerse paket küçülür, FFmpeg/QtVirtualKeyboard/PDFium lisansı da gerekmez
+# Qt'nin PDF resim eklentisi ve OpenGL kitaplıkları hiç kullanılmaz; girmezlerse paket küçülür, FFmpeg/QtVirtualKeyboard/
+# PDFium/Mesa lisansı da gerekmez
 GEREKSIZ = ("avcodec-", "avformat-", "avutil-", "swresample-", "swscale-", "ffmpegmediaplugin", "windowsmediaplugin",
             "onnxruntime.dll", "onnxruntime_providers_shared.dll", "opencv_videoio_ffmpeg", "qtvirtualkeyboardplugin",
-            "qt6virtualkeyboard", "qt6qml", "qt6quick", "qpdf.dll", "qt6pdf.dll")
+            "qt6virtualkeyboard", "qt6qml", "qt6quick", "qpdf.dll", "qt6pdf.dll", "opengl32sw.dll", "qt6opengl.dll",
+            "qtmultimediawidgets.pyd", "qt6multimediawidgets.dll")
 a.binaries = [b for b in a.binaries if not os.path.basename(b[0]).lower().startswith(GEREKSIZ)]
 # Pakete gerçekten giren her bileşenin lisans metni ve tam sürümü: lisanslar\\bilesenler
 sys.path.insert(0, os.path.join(ROOT, "tools"))
