@@ -47,6 +47,7 @@ def found(query):
     return out
 
 
+w.set_feature("forms", True)                    # seyrek özellik: varsayılan kapalı
 titles = [c.title for c in w._palette_commands("")]
 check("her araç palette (Metin Seç dahil)", all(any(t[1] in x for x in titles) for t in TOOLS if t))
 from PySide6.QtGui import QAction

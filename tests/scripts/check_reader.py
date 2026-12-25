@@ -88,7 +88,7 @@ check("bir belgenin kaydı silinir, öbürü ve günler kalır", st.forget_doc("
       and st.position("b.pdf", 9) == (2, 0.5) and st.today("2026-01-05")[0] == 660)
 check("istatistik okumak kayıt açmaz", (st.pages_read("yok.pdf"), st.pace("yok.pdf"), st.seconds("yok.pdf")) == (0, None, 0.0)
       and st.key("yok.pdf") not in st.docs)
-open(st.path + ".part", "w").write("yarım")
+open(st.path + ".part", "w").write("yarim")
 check("hepsi silinince diskte de iz kalmaz", st.clear() and not os.path.exists(st.path) and not os.path.exists(st.path + ".part")
       and not st.docs and not st.days and st.save() and not os.path.exists(st.path))
 real_rm, os.remove = os.remove, lambda p: (_ for _ in ()).throw(PermissionError(p)) if p == st.path else real_rm(p)
@@ -247,7 +247,9 @@ show, w.toasts.show = w.toasts.show, lambda text, *a, **k: said.append(text)
 w.clock.elapsed += 30; w.goto_page(cur + 2)
 check("günlük hedef dolunca haber verir", any("hedef tamam" in x for x in said), said)
 w._start_timer("focus"); w.focus_timer.left = 0.5
+w.isActiveWindow = lambda: True         # paralel koşuda pencere önde olmayabilir; sayaç yalnız öndeyken işler
 w.clock.start(time.monotonic() - 1); w._reader_tick()
+del w.isActiveWindow
 check("odak bitince mola", w.focus_timer.phase == "rest" and any("mola" in x for x in said), said)
 w._start_timer("")
 

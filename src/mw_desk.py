@@ -441,7 +441,8 @@ class DeskMixin:
             A("open", "Dosya aç…", open_here)
             A("folder", "Klasör ekle…", lambda: self._open_folder_here(scene_pos))
             menu.addSeparator()
-            self._fill_step_menu(menu.addMenu(icon("plus"), "Otomasyon adımı ekle"), scene_pos, [])
+            if self.feature("flow"):
+                self._fill_step_menu(menu.addMenu(icon("plus"), "Otomasyon adımı ekle"), scene_pos, [])
             menu.addSeparator()
             A("check", "Tümünü seç", desk.select_all)
             A("layers", "Boş grup ekle…", lambda: self._rename_group(desk.add_group_at(scene_pos)))

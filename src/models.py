@@ -2114,6 +2114,8 @@ class DocumentSession:
         self.current_page = 0
         self.undo_stack = QUndoStack()
         self.undo_stack.setUndoLimit(500)
+        self.edit_rev = 0                              # her değişiklikte artar (kurtarma yedeği güncel mi)
+        self.undo_stack.indexChanged.connect(self.touch)
         self.number_counter: Optional[int] = None     # None = henüz başlamadı
         self.dirty = False
         self.rotations: Dict[int, int] = {}            # sayfa -> ek döndürme (derece, 90'ın katı)
@@ -2122,6 +2124,9 @@ class DocumentSession:
         self.mark_rev = 0                              # ilk sayfanın işaretleri değiştikçe artar (tuval kartı)
         self.disk_current = not getattr(pdf, "converted", False)     # diskteki dosya, son kaydedilen durumla aynı mı
         self.pinned = False                            # sabitlenmiş sekme (solda, dar, kapatma düğmesiz)
+
+    def touch(self, *_):
+        self.edit_rev += 1
 
     def page_state(self) -> Tuple[List[list], List[int]]:
         """Sayfa sırasıyla işaret listeleri ve döndürmeler (sayfa yapısı komutları için)."""

@@ -1,7 +1,7 @@
 """
 ui/preferences.py
 =================
-Ayarlar penceresi: soldan kategori listesi (Genel · Görünüm · Çalışma klasörü · Tarama · Telefon aktarımı ·
+Ayarlar penceresi: soldan kategori listesi (Genel · Görünüm · Özellikler · Çalışma klasörü · Tarama · Telefon aktarımı ·
 Güncelleme · Kısayollar). Değişiklikler anında ayara yazılır (Tamam/İptal yok; "Kapat" yeterli).
 """
 
@@ -20,16 +20,18 @@ from PySide6.QtWidgets import (
 
 import appinfo
 import workspace
+from mw_features import FEATURES
 from ui.icons import icon
 
 THEMES = (("light", "Açık"), ("dark", "Koyu"), ("system", "Sistem"))
 TAB_WIDTHS = (("compact", "Dar"), ("normal", "Orta"), ("wide", "Geniş"))
 TAB_CHARS = {"compact": 18, "normal": 30, "wide": 46}      # sekme başlığında en çok görünen harf sayısı
 
-CATEGORIES = ("Genel", "Görünüm", "Çalışma klasörü", "Tarama", "Telefon aktarımı", "Güncelleme", "Kısayollar")
+CATEGORIES = ("Genel", "Görünüm", "Özellikler", "Çalışma klasörü", "Tarama", "Telefon aktarımı", "Güncelleme", "Kısayollar")
 # komut paletinde aranabilen ayarlar: (başlık, kategori)
 SEARCH_ENTRIES = (
     ("Tema (açık / koyu)", "Görünüm"), ("Sekme şeridini göster", "Görünüm"), ("Sekme genişliği", "Görünüm"),
+    ("Bütün menüleri göster", "Görünüm"), ("Özellikleri aç / kapat", "Özellikler"),
     ("Çalışma klasörü", "Çalışma klasörü"), ("Otomatik kurtarma", "Çalışma klasörü"),
     ("Çıktıları çalışma klasörüne kaydet", "Çalışma klasörü"),
     ("Son kullanılan klasörü hatırla", "Genel"), ("Belgeleri kaldığım sayfadan aç", "Genel"),
@@ -81,7 +83,7 @@ class PreferencesDialog(QDialog):
         mid.addWidget(self.nav)
         mid.addWidget(self.stack, 1)
         outer.addLayout(mid, 1)
-        builders = (self._page_general, self._page_look, self._page_workspace, self._page_scan,
+        builders = (self._page_general, self._page_look, self._page_features, self._page_workspace, self._page_scan,
                     self._page_phone, self._page_update, self._page_keys)
         for name, build in zip(CATEGORIES, builders):
             page = QWidget()
@@ -187,6 +189,9 @@ class PreferencesDialog(QDialog):
         self.chk_tabs = QCheckBox("Sekme şeridini göster (kapalıyken belgeler tuvalde ve üstteki ad menüsünde)")
         self.chk_tabs.toggled.connect(self._tabs_changed)
         v.addWidget(self.chk_tabs)
+        self.chk_menu = QCheckBox("Bütün menüleri doğrudan göster (kapalıyken günlük işler ve \"Tüm komutlar\")")
+        self.chk_menu.toggled.connect(self._menu_changed)
+        v.addWidget(self.chk_menu)
         row = QHBoxLayout()
         row.addWidget(QLabel("Sekme genişliği"))
         self.cb_tabw = QComboBox()
@@ -197,6 +202,17 @@ class PreferencesDialog(QDialog):
         row.addStretch(1)
         v.addLayout(row)
         v.addWidget(_note("Uzun dosya adlarında başı ve uzantısı görünür; tam ad sekmenin üstüne gelince çıkar."))
+
+    def _page_features(self, v):
+        v.addWidget(_section("Özellikler"))
+        v.addWidget(_note("Kapalı özellikler menülerde ve çubuklarda görünmez. Verileriniz silinmez; istediğinizde açın."))
+        self.chk_feature: Dict[str, QCheckBox] = {}
+        for key, f in FEATURES.items():
+            c = QCheckBox(f.title)
+            c.toggled.connect(lambda on, k=key: None if self._loading else self._main.set_feature(k, on))
+            v.addWidget(c)
+            v.addWidget(_note(f.about))
+            self.chk_feature[key] = c
 
     def _page_workspace(self, v):
         v.addWidget(_section("Çalışma klasörü"))
@@ -325,6 +341,9 @@ class PreferencesDialog(QDialog):
         st = self._main.settings
         self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(str(st.value("uiTheme", "light") or "light"))))
         self.chk_tabs.setChecked(self._main.act_tabs.isChecked())
+        self.chk_menu.setChecked(self._main.full_menu())
+        for key, c in self.chk_feature.items():
+            c.setChecked(self._main.feature(key))
         self.chk_resume.setChecked(self._main.resume_enabled())
         self.chk_real.setChecked(str(self._main.settings.value("export/real_annots", "true")).lower() != "false")
         self.cb_tabw.setCurrentIndex(max(0, self.cb_tabw.findData(str(st.value("ui/tab_width", "normal") or "normal"))))
@@ -416,6 +435,11 @@ class PreferencesDialog(QDialog):
             return
         self._main.settings.setValue("ui/tab_width", self.cb_tabw.currentData())
         self._main.refresh_doc_tabs()
+
+    def _menu_changed(self, on: bool):
+        if not self._loading:
+            self._main.settings.setValue("ui/full_menu", bool(on))
+            self._main.fill_main_menu()
 
     def _tabs_changed(self, on: bool):
         if not self._loading:

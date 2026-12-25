@@ -72,9 +72,9 @@ w = setup_window()
 check("menüde Ayarlar (Ctrl+,)", any(a.text() == "Ayarlar…" and a.shortcut().toString() == "Ctrl+," for a in w.findChildren(QAction)))
 dlg = w.open_preferences()
 pump(100)
-check("kategoriler: 7 sayfa soldaki listede", [dlg.nav.item(i).text() for i in range(dlg.nav.count())] == list(prefs.CATEGORIES) == [
-    "Genel", "Görünüm", "Çalışma klasörü", "Tarama", "Telefon aktarımı", "Güncelleme", "Kısayollar"])
-check("her kategori bir sayfa", dlg.stack.count() == 7)
+check("kategoriler: 8 sayfa soldaki listede", [dlg.nav.item(i).text() for i in range(dlg.nav.count())] == list(prefs.CATEGORIES) == [
+    "Genel", "Görünüm", "Özellikler", "Çalışma klasörü", "Tarama", "Telefon aktarımı", "Güncelleme", "Kısayollar"])
+check("her kategori bir sayfa", dlg.stack.count() == 8)
 dlg.show_category("Görünüm")
 check("show_category sayfayı değiştirir", dlg.stack.currentIndex() == 1 and dlg.current_category() == "Görünüm")
 check("mevcut denetimler yerinde (tema, çalışma klasörü, güncelleme)", all(hasattr(dlg, a) for a in ("cb_theme", "root_edit", "chk_upd", "chk_rec", "chk_last", "keys")))
@@ -256,6 +256,59 @@ pump(150)
 dlg3.close()
 pump(100)
 check("close(): zamanlayıcı ve sunucu durmuş", not dlg3._idle.isActive() and dlg3._server is None)
+
+# ---------------- sade menü ----------------
+
+
+def leaves(m):
+    out = set()
+    for a in m.actions():
+        out |= leaves(a.menu()) if a.menu() is not None else {a} if a.text() else set()
+    return out
+
+
+w.settings.setValue("ui/full_menu", False); w.fill_main_menu()
+top = [a.text() for a in w.main_menu.actions() if not a.isSeparator()]
+every = {a for _, m in w._menus for a in leaves(m)}
+check("sade menü: en çok 17 satır, günlük işler doğrudan", len(top) <= 17 and {"Aç…", "Kaydet", "Birleştir…", "Tüm komutlar", "Ayarlar…"} <= set(top), top)
+check("sade menü: hiçbir komut kaybolmaz", every <= leaves(w.main_menu) and len(every) > 90, len(every))
+dlg = w.open_preferences(); dlg.chk_menu.setChecked(True); pump(50)
+check("ayar açılınca yedi menü doğrudan görünür", [a.text() for a in w.main_menu.actions()] == [t for t, _ in w._menus] and w.full_menu())
+dlg.chk_menu.setChecked(False); dlg.close(); pump(50)
+check("ayar kapanınca sade menüye döner", "Tüm komutlar" in [a.text() for a in w.main_menu.actions()] and not w.full_menu())
+# ---------------- özellik anahtarları ----------------
+from mw_features import FEATURES
+acts = {a.text(): a for _, m in w._menus for a in leaves(m)}
+w.open_paths([mkpdf("ozellik.pdf")], to_editor=True); pump(300)
+
+
+def titles(q):
+    return [c.title for c in w._palette_commands(q)]
+
+
+known = {a.text() for m in w.findChildren(QMenu) for a in m.actions()}
+check("özellik tablosundaki her eylem gerçekten var", all(t in known for f in FEATURES.values() for t in f.actions),
+      [t for f in FEATURES.values() for t in f.actions if t not in known])
+off = [k for k in FEATURES if not w.feature(k)]
+check("seyrek özellikler kapalı, okuma açık", set(off) == {"flow", "forms", "bates", "a11y", "project"} and w.btn_read.isVisible(), off)
+check("kapalı özellik menüde yok, kısayolu çalışmaz", not acts["Otomasyon akışını çalıştır"].isVisible() and not acts["Otomasyon akışını çalıştır"].isEnabled()
+      and not acts["Bates numaralandır…"].isVisible())
+check("kapalı özellik aramada 'aç' olarak bulunur", "Özelliği aç: Otomasyon" in titles("otomasyon") and "Hazır akışlar" not in titles("akış"))
+w._tool_shortcut_key("form"); pump(50)
+check("kapalıyken F tuşu form aracını seçmez", w.state.tool != "form", w.state.tool)
+w._enable_feature("flow"); w._enable_feature("forms"); pump(100)
+check("açılınca menü, tuval ve aramada görünür", acts["Hazır akışlar…"].isVisible() and acts["Hazır akışlar…"].isEnabled() and "Hazır akışlar" in titles("akış")
+      and not w.desk.dock_buttons["flows"].isHidden() and "Özelliği aç: Otomasyon" not in titles("otomasyon"))
+w._tool_shortcut_key("form"); pump(50)
+check("açıkken F tuşu form aracını seçer", w.state.tool == "form", w.state.tool)
+w._tool_shortcut("select")
+dlg = w.open_preferences("Özellikler"); dlg.chk_feature["reader"].setChecked(False); dlg.chk_feature["flow"].setChecked(False); pump(50)
+check("ayardan kapanınca Oku düğmesi ve tuval düğmeleri gizlenir", w.btn_read.isHidden() and w.desk.dock_buttons["flows"].isHidden())
+dlg.close()
+w.settings.remove("features/flow"); w.settings.setValue("deskLayout", '{"flow": {"nodes": [{"kind": "save"}]}}'); w.apply_features()
+check("kayıtlı akışı olan kullanıcıda otomasyon açık gelir", w.feature("flow"))
+w.settings.remove("deskLayout"); w.settings.remove("features/reader"); w.apply_features()
+check("'Birlikte aç' kaydı main_window.py'yi başlatır", os.path.basename(w._launcher()[1]) == "main_window.py" and os.path.exists(w._launcher()[1]), w._launcher())
 
 for s in w.sessions:
     s.dirty = False

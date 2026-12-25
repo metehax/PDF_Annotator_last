@@ -8,8 +8,10 @@ Klasörler: `src/` (kod + `src/ui/`; tablodaki dosya adları `src/` altındadır
 
 | Dosya | Görev |
 |---|---|
-| `main_window.py` | `MainWindow(…Mixin'ler, QMainWindow)`: yalnızca iskelet (~940 satır) — `__init__`/`_build_ui`, olay işleyicileri (`eventFilter`, `resizeEvent`, sürükle-bırak, `closeEvent`), oturum/sekme yönetimi, komut paleti, "birlikte aç" kaydı; ayrıca `main()` ve tek örnek (QLocalServer) işlevleri |
+| `main_window.py` | `MainWindow(…Mixin'ler, QMainWindow)`: yalnızca iskelet (~900 satır) — `__init__`/`_build_ui`, olay işleyicileri (`eventFilter`, `resizeEvent`, `closeEvent`), oturum/sekme yönetimi; ayrıca `main()` ve tek örnek (QLocalServer) işlevleri |
 | `mw_common.py` | Ortak sabitler: `TOOLS`, `TOOL_NAMES`, `TOOL_KEYS`, `CANVAS_BOTTOM_INSET`, `TOOL_GROUPS`, `RECENT_MAX`, `OPEN_FILTER`, `APP_ID`, `_OpenCancelled` (mixin'ler `main_window`'dan değil buradan alır: döngü olmasın) |
+| `mw_features` | `FEATURES` (seyrek özellikler, varsayılan açık/kapalı, menü eylemi metinleri) + `FeaturesMixin`: `feature(k)`, `set_feature`, `apply_features` (Ayarlar › Özellikler, ayar `features/<k>`). Menü eyleminin metni değişirse buradaki de değişmeli. Testte kapalı özelliğin eylemi tetiklenmez: önce `w.set_feature(k, True)` |
+| `mw_open`, `mw_palette`, `mw_layout` | `OpenMixin` (dosya açma, son açılanlar, sürükle-bırak, "Birlikte aç" kaydı; belge açan HER yol oturumu `_adopt_session(s)` ile pencereye bağlar, yoksa geri alma çöker) · `PaletteMixin` (Ctrl+K komutları) · `LayoutMixin` (yüzen çubukların yeri) |
 | `mw_workspace` | `WorkspaceMixin`: `open_preferences(kategori=None)`, `apply_theme_pref`, `startup_checks` (taşıma önerisi → `check_recovery` → `start_recovery`), `_autosave_drafts`, `_restore_one`; `ui/preferences.py` `PreferencesDialog` (soldan `CATEGORIES`, palette aranan `SEARCH_ENTRIES`, `show_category`; yeni ayar = ilgili `_page_*`) |
 | `mw_*.py` | `MainWindow` yöntem grupları (mixin; aynı `self`): `mw_build` BuildMixin (menüler, üst çubuk, yan panel, çizim alanı, durum çubuğu, `_build_properties_stack`, satır yardımcıları, `_action`) · `mw_export` ExportMixin (kaydet/dışa aktar/birleştir/böl/proje) · `mw_compare` CompareMixin (yan yana görünüm) · `mw_ocr` OcrMixin (OCR, taranmış sayfada metin düzenleme) · `mw_forms` FormsMixin (AcroForm) · `mw_sign` SignMixin (imza, dijital imza, damga) · `mw_doctools` DocToolsMixin (sıkıştır/parola/güvenlik/tarama/dönüştür/a11y/KVKK/iş akışı/üstbilgi/kırpma/yazdır) · `mw_pages` PagesMixin (sayfa işlemleri) · `mw_nav` NavMixin (küçük resim, içindekiler, yakınlaştırma, arama) · `mw_annot` AnnotMixin (işaret oluşturma/silme, numara, katmanlar) · `mw_notes` NotesMixin (notlar/yorumlar). Yeni yöntemi ilgili mixin'e yaz; mixin'ler `main_window`'dan içe aktarmaz |
 | `mw_textcopy` | `TextCopyMixin`: **Metin Seç** aracı (`copytext`, K) + otomatik OCR. `ensure_words(s, sayfa, then, user)` kelimeleri (gerçek metin ya da OCR, görünen yöne çevrilmiş) arka planda tek sıralı kuyrukla çıkarıp `pdf.words_cache`'e yazar; `auto_ocr_kick()` (sayfa/oturum değişince, ayar `workspace.auto_ocr_enabled`) tüm sayfaları sıraya koyar; `words_to_text(words, rect)` |
@@ -156,11 +158,15 @@ Adlar 1.3.0'dan sonra birleşti: `workflow.py` = şablonlu iş akışı penceres
 - `requirements.txt` PyMuPDF ve PySide6 sürümünü sabitler; yükseltirken bütün testler koşulur.
 - Testler gerçek ayara dokunmasın: `PDF_ANNOTATOR_SETTINGS=<.ini>` (`appinfo.app_settings()`).
 
+- ☰ menüsü sadedir: `mw_common.SIMPLE_MENU` (günlük işler) + "Tüm komutlar" (yedi menü); ayar `ui/full_menu`, kuran `fill_main_menu()`. Yeni komut yedi menüden birine eklenir, `SIMPLE_MENU`'ye konmaz (≤17 satır). `QMenu.clear()` alt menüleri siler, kullanma.
+- Kurtarma yedeği `session.edit_rev` artınca yenilenir (`undo_stack.indexChanged` + `_mark_dirty`); belgeyi yığına girmeden değiştiren kod `_mark_dirty()` çağırmalı.
+
 ## Test
 - Testler repoda: `tests/` (pytest). `tests/scripts/check_*.py` aşama denetim betikleridir (kendi süreçlerinde çalışır, `OK/FAIL` satırları + `OZET: a/b gecti` yazar); `tests/test_scripts.py` hepsini, `tests/test_lint.py` pyflakes'i çalıştırır.
   Çalıştır: `$env:QT_QPA_PLATFORM="windows"; <venv>\Scripts\python -m pytest` (tek aşama: `-k qrshare`). Çıktıda yalnız `OZET`/`FAIL`'e bak. Yeni özellik = yeni `check_<ad>.py` (en yakın mevcut betikten kopyala: `ROOT`, `check()`, `pump()`, geçici ayar, `OZET`).
 - Pencereyi oluşturduktan hemen sonra `w.settings = QSettings(<geçici>.ini, IniFormat)` ve
   `w.stamp_lib.settings = w.settings` (+ `w.sig_lib`) — yoksa kullanıcının gerçek ayarları (son açılanlar) kirlenir.
+- `check_guven.py`: öldürülen süreçten kurtarma, kaydetme hatasında özgün dosyanın korunması, sansür ve imza kurcalama. Kaydet/kurtar/imza koduna dokunan her değişiklikte koş.
 - Lint `tests/test_lint.py` içinde (pyflakes `requirements-dev.txt`'te).
 - Ekran görüntüsünü yalnızca aşama sonunda bir kez al (maliyet).
 - `.venv` başka bilgisayardan (OneDrive) gelmişse çalışmaz (pyvenv.cfg başka kullanıcı yolu): repoya dokunmadan geçici klasörde `py -3.12 -m venv` + `pip install -r requirements-dev.txt` ile test ortamı kur (aynı ortam sonraki aşamalarda yeniden kullanılır). Çıktı borulanırsa `python -u` kullan (`os._exit` tamponu yutar).

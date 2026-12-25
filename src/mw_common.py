@@ -115,6 +115,11 @@ TOOL_GROUPS = [
 ]
 TOOL_GROUP_OF = {k: g[0] for g in TOOL_GROUPS for k in g[3]}
 # Arama kutusu boşken en üstte görünen komutlar
+# ☰ menüsünde doğrudan görünen günlük işler (None = ayraç); kalan her şey "Tüm komutlar" altında ve aramada
+SIMPLE_MENU = ["Aç…", "Son açılanlar", "Kaydet", "Farklı kaydet…", "Yazdır…", None,
+               "Birleştir…", "Böl…", "Tara…", "Görselleri PDF'e çevir…", None,
+               "Kişisel verileri bul ve karart (KVKK)…", "OCR (metin tanıma)…", "Parola koruması…",
+               "Sıkıştırarak kaydet…"]
 FREQUENT = ["Kaydet", "Aç", "Birleştir", "Sayfaları toplu döndür", "Kişisel verileri bul ve karart (KVKK)",
             "Sayfa numarası, üstbilgi ve altbilgi", "OCR (metin tanıma)", "Parola koruması", "Yazdır"]
 TEXT_COLORS = [("Siyah", "#000000"), ("Lacivert", "#1d3557"), ("Kırmızı", "#d62828"), ("Mavi", "#1565c0"),

@@ -22,7 +22,7 @@ import forms
 import lightmodes
 import workspace
 from models import RedactionAnnotation
-from mw_common import CANVAS_BOTTOM_INSET, TOOL_GROUPS, TOOL_KEYS, TOOL_NAMES, TOOLS
+from mw_common import CANVAS_BOTTOM_INSET, SIMPLE_MENU, TOOL_GROUPS, TOOL_KEYS, TOOL_NAMES, TOOLS
 from ui import theme as ui_theme
 from ui.comments import CommentsPanel
 from ui.doctabs import DocTabBar
@@ -399,6 +399,38 @@ class BuildMixin:
                        ("Belge", m_doc), ("Form", m_form), ("İmza", m_sign), ("Yardım", m_help)]
         return self._menus
 
+    def full_menu(self) -> bool:
+        return str(self.settings.value("ui/full_menu", "false")).lower() == "true"
+
+    def fill_main_menu(self):
+        """☰ menüsü: sade (günlük işler + "Tüm komutlar") ya da yedi menünün hepsi. Eylemler ortaktır, komut kaybolmaz."""
+        for m in (self.main_menu, self.all_menu):         # clear() alt menüleri de siler
+            for a in m.actions():
+                m.removeAction(a)
+        full = self.full_menu()
+        for _title, menu in self._menus:
+            (self.main_menu if full else self.all_menu).addMenu(menu)
+        if full:
+            return
+        found = {}
+
+        def walk(menu):
+            for a in menu.actions():
+                found.setdefault(a.text(), a)
+                if a.menu() is not None:
+                    walk(a.menu())
+
+        for _title, menu in self._menus:
+            walk(menu)
+        for text in SIMPLE_MENU:
+            if text is None:
+                self.main_menu.addSeparator()
+            else:
+                self.main_menu.addAction(found[text])
+        self.main_menu.addSeparator()
+        self.main_menu.addMenu(self.all_menu)
+        self.main_menu.addAction(found["Ayarlar…"])
+
     # -- üst çubuk ----------------------------------------------------------
     def _build_top_bar(self):
         bar = QFrame()
@@ -419,14 +451,16 @@ class BuildMixin:
         self.btn_menu.setObjectName("menuBtn")
         self.btn_menu.setIcon(icon("menu"))
         self.btn_menu.setIconSize(QSize(20, 20))
-        self.btn_menu.setToolTip("Bütün komutlar")
+        self.btn_menu.setToolTip("Menü")
         self.btn_menu.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        all_menu = QMenu(self)
-        self.btn_menu.setMenu(all_menu)
+        self.main_menu = QMenu(self)
+        self.all_menu = QMenu("Tüm komutlar", self)
+        self.all_menu.setIcon(icon("list"))
+        self.btn_menu.setMenu(self.main_menu)
         h.addWidget(self.btn_menu)
-        for _title, menu in self._build_menus():
-            all_menu.addMenu(menu)
+        self._build_menus()
+        self.fill_main_menu()
         h.addSpacing(4)
 
         self.btn_desk = QToolButton()
@@ -690,8 +724,10 @@ class BuildMixin:
                 for k in keys:
                     if k == "crop":
                         self.add_menu.addSeparator()
-                    self.add_menu.addAction(icon(info[k][2]), f"{info[k][1]}\t{TOOL_KEYS[k]}",
-                                            lambda k=k: self._tool_shortcut(k))
+                    a = self.add_menu.addAction(icon(info[k][2]), f"{info[k][1]}\t{TOOL_KEYS[k]}",
+                                                lambda k=k: self._tool_shortcut(k))
+                    if k == "form":
+                        self.act_form_tool = a
                 self.add_menu.aboutToHide.connect(self._sync_tool_buttons)
                 b.clicked.connect(lambda _=False: self._open_add_menu())
             else:
@@ -1135,7 +1171,7 @@ class BuildMixin:
 
         for key, letter in TOOL_KEYS.items():
             sc = QShortcut(QKeySequence(letter), self)
-            sc.activated.connect(lambda k=key: self._tool_shortcut(k))
+            sc.activated.connect(lambda k=key: self._tool_shortcut_key(k))
         esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         esc.activated.connect(self._on_escape)
         def step(d):

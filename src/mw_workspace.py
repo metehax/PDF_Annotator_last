@@ -146,10 +146,11 @@ class WorkspaceMixin:
         return s.draft_id
 
     def _write_session_draft(self, s) -> None:
+        rev = s.edit_rev
         with s.pdf.lock:
             data = s.pdf.doc.write()
         workspace.write_draft(self._draft_id(s), data, s.to_project_dict(), s.title, s.pdf.page_count)
-        s._draft_sig = (s.undo_stack.index(), s.pdf.page_count)
+        s._draft_rev = rev
 
     def _autosave_drafts(self) -> int:
         """Değişmiş oturumlar için taslak yazar (değişmemiş olanın taslağını siler). Yazılan taslak sayısını döndürür.
@@ -163,9 +164,12 @@ class WorkspaceMixin:
                     self._drop_draft(s)
                     continue
                 if getattr(s, "security", None) is not None:
+                    if not getattr(s, "_no_draft_told", False):
+                        s._no_draft_told = True
+                        self.toasts.show(f"'{s.title}' parolalı olduğu için kurtarma yedeği alınmaz; sık sık kaydedin.",
+                                         "info", timeout_ms=6000)
                     continue
-                sig = (s.undo_stack.index(), s.pdf.page_count)
-                if getattr(s, "_draft_sig", None) == sig and getattr(s, "draft_id", None):
+                if getattr(s, "_draft_rev", None) == s.edit_rev and getattr(s, "draft_id", None):
                     continue
                 self._write_session_draft(s)
                 n += 1
@@ -177,7 +181,7 @@ class WorkspaceMixin:
         did = getattr(s, "draft_id", None)
         if did:
             workspace.delete_draft(did)
-            s._draft_sig = None
+            s._draft_rev = None
 
     # -- otomatik kurtarma: geri yükleme -----------------------------------------
     def check_recovery(self, decide: Optional[Callable[[List[workspace.Draft]], str]] = None) -> Optional[str]:
@@ -232,9 +236,7 @@ class WorkspaceMixin:
                     pdf.set_absolute_rotation(page, rot)
             s.draft_id = d.id
             s.dirty = True
-            s.undo_stack.cleanChanged.connect(lambda _c: self.refresh_doc_tabs())
-            self.undo_group.addStack(s.undo_stack)
-            self.sessions.append(s)
+            self._adopt_session(s)
             self._set_ui_enabled(True)
             self.refresh_doc_tabs()
             self.switch_session(len(self.sessions) - 1)
