@@ -139,6 +139,7 @@ _PATHS: Dict[str, str] = {
     # -- bilgi ---------------------------------------------------------------
     "warning": '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
     "lock": '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    "unlock": '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
     "info": '<circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8h.01"/>',
     "phone": '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
     "scan": '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"/>',
@@ -164,7 +165,7 @@ _DUO: Dict[str, tuple] = {
         "open", "file", "file_plus", "save", "image", "images", "folder", "watermark", "clipboard", "rename",
         "star", "moon", "sun", "pin", "zoom_in", "zoom_out", "search", "play", "layers", "select", "ink", "rect",
         "oval", "highlight", "redact", "number", "privacy", "eye", "shield", "blur", "note", "comment", "form",
-        "calc", "headfoot", "warning", "lock", "info", "app", "book", "page_one", "scroll_page", "present",
+        "calc", "headfoot", "warning", "lock", "unlock", "info", "app", "book", "page_one", "scroll_page", "present",
         "ruler", "bookmark", "summary", "focus_line", "auto_scroll", "speaker", "timer"), (0,)),
     "file_copy": (0,), "copy": (0,), "merge": (0, 1), "pause": (0, 1), "flag": (1,), "trash": (2,), "stamp": (1,), "printer": (1,),
     "group": (1, 2), "step": (0,), "desk": (0, 1, 2), "grid": (0, 3), "flip_h": (1,), "flip_v": (1,), "scissors": (0, 1), "compare": (0,),

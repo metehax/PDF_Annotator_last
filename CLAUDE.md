@@ -17,7 +17,7 @@ Klasörler: `src/` (kod + `src/ui/`; tablodaki dosya adları `src/` altındadır
 | `mw_textcopy` | `TextCopyMixin`: **Metin Seç** aracı (`copytext`, K) + otomatik OCR. `ensure_words(s, sayfa, then, user)` kelimeleri (gerçek metin ya da OCR, görünen yöne çevrilmiş) arka planda tek sıralı kuyrukla çıkarıp `pdf.words_cache`'e yazar; `auto_ocr_kick()` (sayfa/oturum değişince, ayar `workspace.auto_ocr_enabled`) tüm sayfaları sıraya koyar; `words_to_text(words, rect)` |
 | `models.py` | Annotation sınıfları + `QUndoCommand`'lar, `DocumentSession` |
 | `pdf_engine.py` | `PDFDocument` (render, dışa aktarım `export_pdf(..., security, compress)`), filigran |
-| `docsec.py` | Parola/izin, sıkıştırma, güvenlik taraması/temizliği, belge bilgileri |
+| `docsec.py` | Parola/izin, sıkıştırma, güvenlik taraması/temizliği, belge bilgileri; `denied_permissions(doc)`/`protection_summary` korumayı kaldırma için (açık belgeden okunur; kısıtlamalı belgede `was_encrypted` False olabilir, bu yüzden tespit `doc.permissions`'tan). Korumayı kaldır = `mw_doctools.remove_protection` (parolasız kopya, `security=None`; `ask_remove_protection` testte sahtelenir). Parola KIRMA yok |
 | `pii.py` | KVKK kişisel veri bulucu |
 | `headfoot.py` | Sayfa numarası/üstbilgi/altbilgi/Bates motoru (`export_pdf(..., headfoot=cfg)`) |
 | `forms.py` | AcroForm: `list_fields`, `set_value/apply_values/snapshot_values`, `reset_values`, `recalculate`, `add_field/field_spec/delete_field` |

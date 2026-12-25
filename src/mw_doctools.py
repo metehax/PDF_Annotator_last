@@ -162,6 +162,52 @@ class DocToolsMixin:
             s.security = None
             self.toasts.show("Parola koruması kaldırıldı. Kaydettiğinizde belge parolasız olur.", "info")
 
+    def remove_protection(self):
+        """Korumayı kaldırır: açma parolasını (parolayı bu oturumda girdiyseniz) ve izin kısıtlamalarını
+        kaldırıp PAROLASIZ bir kopya yazar. Özgün dosya değişmez. Parolasını bilmediğiniz bir belgeyi açamazsınız,
+        dolayısıyla burada parola kırma yoktur: yalnız açabildiğiniz belgelerin kilidi kaldırılır."""
+        s = self.active_session
+        if not s or s.pdf.is_image:
+            return
+        sec = getattr(s, "security", None)
+        has_pw = bool(sec and sec.user_password)
+        summary = docsec.protection_summary(s.pdf.doc, has_pw)
+        if not summary:
+            self.toasts.show("Bu belgede kaldırılacak koruma yok (parolasız ve kısıtlamasız).", "info")
+            return
+        if not self.ask_remove_protection(summary):
+            return
+        default = os.path.splitext(s.path)[0] + "_korumasiz.pdf"
+        path, _ = QFileDialog.getSaveFileName(self, "Korumasız Kopya Olarak Kaydet (özgün dosya değişmez)",
+                                              default, "PDF (*.pdf)")
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        try:
+            s.pdf.export_pdf(path, s.annotations, self.font_ctx, security=None)
+        except Exception as ex:
+            QMessageBox.critical(self, "Hata", f"Kaydedilemedi:\n{ex}")
+            return
+        s.security = None                    # artık bu belge bellekte de korumasız
+        s.touch()
+        self._mark_dirty(s)
+        self._toast_saved("Korumasız kopya kaydedildi", path, note="Özgün dosya değişmedi.")
+
+    def ask_remove_protection(self, summary: str) -> bool:
+        """Korumayı kaldırma onayı (testte sahtelenir)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Korumayı kaldır")
+        box.setText(f"Bu belgenin koruması kaldırılacak: <b>{summary}</b>.")
+        box.setInformativeText("Parolasız, kısıtlamasız bir <b>kopya</b> kaydedilir; özgün dosya değişmez. "
+                               "Yalnızca açabildiğiniz belgeler için geçerlidir.")
+        b_ok = box.addButton("Korumasız kopya kaydet…", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Vazgeç", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(b_ok)
+        box.exec()
+        return box.clickedButton() is b_ok
+
     def open_doc_info(self):
         s = self.active_session
         if not s:

@@ -327,6 +327,7 @@ class BuildMixin:
         m_sec = m_doc.addMenu(icon("lock"), "Güvenlik ve gizlilik")
         self._doc_controls.append(m_sec.menuAction())
         A(m_sec, "lock", "Parola koruması…", self.open_password)
+        A(m_sec, "unlock", "Korumayı kaldır (parolasız kopya)…", self.remove_protection)
         A(m_sec, "shield", "Güvenlik denetimi…", self.open_security_check)
         A(m_sec, "privacy", "Kişisel verileri bul ve karart (KVKK)…", self.open_kvkk, "Ctrl+Shift+K")
         m_doc.addSeparator()

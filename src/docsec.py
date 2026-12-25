@@ -55,6 +55,27 @@ class SecurityOptions:
         return "; ".join(parts) or "koruma yok"
 
 
+def denied_permissions(doc: "fitz.Document") -> List[str]:
+    """Açık belgede kısıtlanmış izinlerin etiketleri (sahip parolası olmadan açılan belgelerde de okunur).
+    PyMuPDF belgeyi boş parolayla çözse bile `permissions` özgün kısıtlamaları gösterir."""
+    try:
+        perms = int(doc.permissions)
+    except Exception:
+        return []
+    return [lbl for _k, lbl, flag in PERMISSIONS if not (perms & flag)]
+
+
+def protection_summary(doc: "fitz.Document", has_open_password: bool) -> str:
+    """Korumayı kaldırma onayı için insan okuyabilir özet; koruma yoksa boş döner."""
+    parts = []
+    if has_open_password:
+        parts.append("açma parolası")
+    denied = denied_permissions(doc)
+    if denied:
+        parts.append("kısıtlı izinler (" + ", ".join(d.lower() for d in denied) + ")")
+    return " ve ".join(parts)
+
+
 def save_kwargs(sec: Optional[SecurityOptions]) -> Dict:
     """Document.save()/tobytes() için şifreleme argümanları."""
     if sec is None or not sec.active:
