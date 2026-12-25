@@ -88,7 +88,12 @@ check("özet açma parolasını da söyler", "açma parolası" in SAVE.get("summ
 r = fitz.open(SAVE["path"])
 check("kopya parolasız açılır", not r.needs_pass and docsec.denied_permissions(r) == [] and SECRET in r[0].get_text())
 r.close()
-check("kopyadan sonra oturum da korumasız (bellekte)", sa.security is None and w._is_dirty(sa))
+check("açık belge korumalı kalır, değişmiş sayılmaz",
+      sa.security is not None and sa.security.user_password == "ac123" and not w._is_dirty(sa))
+w._autosave_tick(); pump(100)
+r = fitz.open(pa)
+check("otomatik kaydet özgün dosyanın parolasını silmez", bool(r.needs_pass))
+r.close()
 
 # ---------- 3) korumasız belgede: iş yok ----------
 pn = os.path.join(tmp, "duz.pdf"); d = fitz.open(); d.new_page().insert_text((60, 90), SECRET); d.save(pn); d.close()

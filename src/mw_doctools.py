@@ -189,9 +189,7 @@ class DocToolsMixin:
         except Exception as ex:
             QMessageBox.critical(self, "Hata", f"Kaydedilemedi:\n{ex}")
             return
-        s.security = None                    # artık bu belge bellekte de korumasız
-        s.touch()
-        self._mark_dirty(s)
+        # açık belgenin koruması sürer: silinirse (otomatik) kaydet özgün dosyayı parolasız yazardı
         self._toast_saved("Korumasız kopya kaydedildi", path, note="Özgün dosya değişmedi.")
 
     def ask_remove_protection(self, summary: str) -> bool:

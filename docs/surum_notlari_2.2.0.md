@@ -14,6 +14,9 @@ Bu sürüm programı sadeleştiriyor ve çökme kurtarmasını sağlamlaştırı
 - Seyrek kullanılan özellikler tek tek açılıp kapatılır. Varsayılan olarak kapalı gelenler: otomasyon, form alanı oluşturma, Bates numaralandırma, erişilebilirlik denetimi ve proje dosyası (JSON).
 - Kapalı bir özellik arama kutusunda (Ctrl+K) "Özelliği aç" olarak çıkar. Kayıtlı otomasyon akışınız varsa otomasyon açık kalır. Form doldurmak her zaman açıktır.
 
+**Korumayı kaldır (Belge → Güvenlik ve gizlilik)**
+- Açabildiğiniz bir PDF'in parolasız ve kısıtlamasız kopyasını kaydeder; özgün dosya korumalı kalır. Parola kırmaz: açma parolasını bilmediğiniz belge açılmaz.
+
 **Bilinenler**
 - Kurucu imzalı değil; Windows uyarırsa **Daha fazla bilgi → Yine de çalıştır**.
 - Taranmış belgelerde kişisel veri bulucu OCR'a dayanır ve rakam atlayabilir; sonucu gözle kontrol edin.
