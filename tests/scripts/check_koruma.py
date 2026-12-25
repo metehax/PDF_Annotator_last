@@ -13,6 +13,7 @@ import main_window as mw
 
 tmp = tempfile.mkdtemp(prefix="koruma_")
 os.environ["PDF_ANNOTATOR_WORKSPACE"] = os.path.join(tmp, "calisma")
+os.environ.setdefault("PDF_ANNOTATOR_SETTINGS", os.path.join(tmp, "ayar.ini"))      # tek başına koşulunca da gerçek ayarlara dokunmasın
 ok = []
 
 
